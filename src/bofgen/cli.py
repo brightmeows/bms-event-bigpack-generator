@@ -10,8 +10,15 @@ from pathlib import Path
 
 from .download import WorkDownload, download_selections, load_state, save_state, summarize, write_reports
 from .listing import list_gdrive_folder
+from .pack import GIB
+from .pack import pack as run_pack
 from .paths import Paths, resolve_paths
-from .process import load_process_state, process_all, save_process_state, write_failed_report
+from .process import (
+    load_process_state,
+    process_all,
+    save_process_state,
+    write_failed_report,
+)
 from .select import SelectionTable, apply_overrides, build_table, write_ambiguous_md, write_csv
 from .snapshot import Snapshot, freeze, load_snapshot
 from .verify import find_raw_files, find_work_dir
@@ -200,6 +207,23 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pack(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    snapshot, table = _load_table(paths)
+    summary = run_pack(
+        paths,
+        snapshot,
+        table,
+        limit=int(args.max_gib * GIB),
+        dry_run=args.dry_run,
+    )
+    if summary.get("archives"):
+        archives = summary["archives"]
+        if isinstance(archives, list):
+            LOGGER.info("输出归档：%s", ", ".join(str(name) for name in archives))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bofgen", description="BMS 活动大包生成器")
     parser.add_argument("--event", default="BOF22")
@@ -231,6 +255,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = sub.add_parser("status", help="查看当前进度")
     status.set_defaults(func=cmd_status)
+
+    pack = sub.add_parser("pack", help="按 4GiB 切分并生成归档与清单")
+    pack.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
+    pack.add_argument("--dry-run", action="store_true", help="只计算切分，不创建归档")
+    pack.set_defaults(func=cmd_pack)
     return parser
 
 
