@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlencode
 
 import requests
 
@@ -113,6 +114,15 @@ def _known_extension(candidate: Candidate) -> str:
     return ""
 
 
+HTML_MAGIC = (b"<!DOCTYPE", b"<!doctype", b"<html", b"<HTML", b"<!DOCTYPE html")
+
+
+def _is_html(path: Path) -> bool:
+    with path.open("rb") as handle:
+        head = handle.read(256).lstrip()
+    return head.startswith(HTML_MAGIC)
+
+
 def _sniff_extension(path: Path) -> str | None:
     with path.open("rb") as handle:
         head = handle.read(8)
@@ -152,12 +162,46 @@ def _finalize(paths: Paths, work: Work, candidate: Candidate, index: int, tmp_pa
     return dest
 
 
+GDRIVE_CONFIRM_RE: re.Pattern[str] = re.compile("https://drive\\.usercontent\\.google\\.com/download\\?[^\"'<>\\\\]+")
+GDRIVE_FORM_RE: re.Pattern[str] = re.compile(r'<form[^>]+action="([^"]+)"[^>]*>(.*?)</form>', re.DOTALL | re.IGNORECASE)
+GDRIVE_INPUT_RE: re.Pattern[str] = re.compile(r'<input[^>]+name="([^"]+)"[^>]*value="([^"]*)"', re.IGNORECASE)
+
+
+def _extract_gdrive_form(html: str) -> str | None:
+    """从“病毒扫描警告”页的表单构造确认下载链接。"""
+    form = GDRIVE_FORM_RE.search(html)
+    if form is None:
+        return None
+    action, body = form.group(1), form.group(2)
+    params = dict(GDRIVE_INPUT_RE.findall(body))
+    if not params:
+        return None
+    return action + "?" + urlencode(params)
+
+
+def _extract_gdrive_confirm(html: str) -> str | None:
+    matches: list[str] = list(GDRIVE_CONFIRM_RE.findall(html))
+    candidates = [match.replace("&amp;", "&") for match in matches]
+    for url in candidates:
+        if "confirm=t" in url:
+            return url
+    return str(candidates[0]) if candidates else None
+
+
 def _download_gdrive(candidate: Candidate, tmp_path: Path) -> None:
     import gdown
 
     result = gdown.download(candidate.url, output=str(tmp_path), quiet=True, resume=True)
     if result is None or not tmp_path.is_file():
         raise RuntimeError("gdown 未产出文件")
+    if _is_html(tmp_path):
+        html = tmp_path.read_text(encoding="utf-8", errors="ignore")
+        confirm = _extract_gdrive_confirm(html) or _extract_gdrive_form(html)
+        if confirm is None:
+            raise RuntimeError("GDrive 返回 HTML 页面且未找到确认链接")
+        LOGGER.info("GDrive 病毒扫描确认页，改用确认链接下载")
+        tmp_path.unlink()
+        _download_url(confirm, tmp_path)
 
 
 def _normalize_dropbox(url: str) -> str:
@@ -185,7 +229,10 @@ def _resolve_http_url(candidate: Candidate) -> str:
 
 
 def _download_http(candidate: Candidate, tmp_path: Path) -> None:
-    url = _resolve_http_url(candidate)
+    _download_url(_resolve_http_url(candidate), tmp_path)
+
+
+def _download_url(url: str, tmp_path: Path) -> None:
     existing = tmp_path.stat().st_size if tmp_path.is_file() else 0
     headers = dict(HEADERS)
     if existing > 0:
@@ -229,11 +276,19 @@ def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: in
     for attempt in range(1, retries + 1):
         try:
             if candidate.kind == "gdrive_file":
-                _download_gdrive(candidate, tmp_path)
+                try:
+                    _download_gdrive(candidate, tmp_path)
+                except Exception as exc:  # noqa: BLE001 - gdown 失败时回退到直连
+                    LOGGER.warning("gdown 失败（%s），改用直连：%s", exc, candidate.url)
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                    _download_url(candidate.url, tmp_path)
             else:
                 _download_http(candidate, tmp_path)
             if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
                 raise RuntimeError("产出文件为空")
+            if _is_html(tmp_path):
+                raise RuntimeError("产出文件是 HTML 页面（下载被拦截或配额受限）")
             outcome.path = _finalize(paths, work, candidate, index, tmp_path)
             outcome.size = outcome.path.stat().st_size
             LOGGER.info("No.%s 下载完成：%s（%.1f MB）", work.no, outcome.path.name, outcome.size / 1048576)
