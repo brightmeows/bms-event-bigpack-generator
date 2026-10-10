@@ -19,6 +19,9 @@ from .verify import WorkCheck, find_raw_files, find_work_dir, verify_work
 
 LOGGER = logging.getLogger("bofgen.process")
 
+ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
+CHART_SUFFIXES = (".bms", ".bme", ".bml", ".pms", ".bmson")
+
 
 @dataclass
 class ProcessResult:
@@ -55,6 +58,30 @@ def _import_scripts(paths: Paths) -> dict[str, object]:
     }
 
 
+def _extract_nested(unzip: object, flatten: object, cache_dir: Path, max_rounds: int = 3) -> None:
+    """展开文件夹压缩包里嵌套的作品压缩包（如 Dropbox 文件夹整包下载）。
+
+    仅当目录里除压缩包外没有其它文件、也没有谱面文件时才继续展开，
+    避免把作品自带的可选附件包也解开。
+    """
+    assert callable(unzip) and callable(flatten)
+    for _ in range(max_rounds):
+        entries = list(cache_dir.iterdir())
+        archives = [path for path in entries if path.is_file() and path.suffix.lower() in ARCHIVE_SUFFIXES]
+        if not archives:
+            return
+        has_chart = any(path.is_file() and path.name.lower().endswith(CHART_SUFFIXES) for path in cache_dir.rglob("*"))
+        has_other = any(path.is_file() and path.suffix.lower() not in ARCHIVE_SUFFIXES for path in entries)
+        if has_chart or has_other:
+            return
+        for archive in archives:
+            unzip(archive, cache_dir)
+        for archive in archives:
+            if archive.exists():
+                archive.unlink()
+        flatten(cache_dir)
+
+
 def _unpack_raws(
     paths: Paths, work: Work, raws: list[Path], scripts: dict[str, object], target: Path | None = None
 ) -> Path:
@@ -68,6 +95,7 @@ def _unpack_raws(
     for raw in raws:
         unzip(raw, cache_dir)
         flatten(cache_dir)
+        _extract_nested(unzip, flatten, cache_dir)
     if target is None:
         target = paths.event_dir / str(work.no)
     target.mkdir(parents=True, exist_ok=True)
@@ -83,6 +111,14 @@ def process_work(paths: Paths, work: Work, scripts: dict[str, object]) -> Proces
     result = ProcessResult(no=work.no, status="pending")
     raws = find_raw_files(paths.raw_dir, work.no) + find_raw_files(paths.manual_dir, work.no)
     existing = find_work_dir(paths.event_dir, work.no)
+    if existing is not None and existing.name.strip().isdigit():
+        if raws:
+            shutil.rmtree(existing, ignore_errors=True)
+            existing = None
+        else:
+            result.status = "failed"
+            result.errors.append("存在未命名的残留目录且没有原始包，需人工检查")
+            return result
     if existing is not None and not existing.name.strip().isdigit():
         check = verify_work(paths, work.no)
         if check.ok:
@@ -177,17 +213,18 @@ def process_all(
 
 
 def save_process_state(paths: Paths, results: dict[int, ProcessResult]) -> None:
-    state = {
-        "works": {
-            str(no): {
-                "status": result.status,
-                "dir": result.dir_name,
-                "warnings": result.warnings,
-                "errors": result.errors,
-            }
-            for no, result in results.items()
+    state = load_process_state(paths)
+    works = state.get("works")
+    if not isinstance(works, dict):
+        works = {}
+    for no, result in results.items():
+        works[str(no)] = {
+            "status": result.status,
+            "dir": result.dir_name,
+            "warnings": result.warnings,
+            "errors": result.errors,
         }
-    }
+    state["works"] = works
     paths.process_json.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

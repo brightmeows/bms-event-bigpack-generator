@@ -287,8 +287,7 @@ def download_selections(
         downloaded_urls: set[str] = set()
         if not force:
             existing = _existing_files(paths, work)
-            auto_count = len([c for c in picks if c.kind in AUTO_KINDS])
-            if existing and auto_count and len(existing) >= auto_count:
+            if existing and len(existing) >= len(picks):
                 record.outcomes = [
                     DownloadOutcome(url="(existing)", path=path, size=path.stat().st_size) for path in existing
                 ]

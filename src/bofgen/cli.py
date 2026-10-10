@@ -8,7 +8,16 @@ import logging
 import sys
 from pathlib import Path
 
-from .download import WorkDownload, download_selections, load_state, save_state, summarize, write_reports
+from .browser import download_name, fetch_via_browser, move_download, reset_session
+from .download import (
+    BROWSER_KINDS,
+    WorkDownload,
+    download_selections,
+    load_state,
+    save_state,
+    summarize,
+    write_reports,
+)
 from .listing import list_gdrive_folder
 from .pack import GIB
 from .pack import pack as run_pack
@@ -224,6 +233,47 @@ def cmd_pack(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_browser(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    snapshot, table = _load_table(paths)
+    only = {int(token) for token in args.only.split(",")} if args.only else None
+    session = args.session
+    download_dir = paths.cache_dir / "browser-dl"
+    reset_session(session, download_dir)
+    browser_selections = [
+        item
+        for item in table.selections
+        if (only is None or item.work.no in only) and any(candidate.kind in BROWSER_KINDS for candidate in item.picks)
+    ]
+    if not browser_selections:
+        LOGGER.info("没有待浏览器处理的作品")
+        return 0
+    for item in browser_selections:
+        no = item.work.no
+        if find_raw_files(paths.raw_dir, no):
+            continue
+        for index, candidate in enumerate(item.picks):
+            if candidate.kind not in BROWSER_KINDS:
+                continue
+            LOGGER.info("No.%s 浏览器下载：%s（%s）", no, candidate.label or candidate.url, candidate.kind)
+            fetched = fetch_via_browser(candidate.url, download_dir, session)
+            if fetched is None:
+                LOGGER.warning("No.%s 浏览器下载失败：%s", no, candidate.url)
+                continue
+            extension = fetched.suffix.lower() or ".zip"
+            base = download_name(candidate.url, no, index, fetched.name)
+            target = paths.raw_dir / f"{base}{extension}"
+            move_download(fetched, target)
+            LOGGER.info("No.%s 浏览器下载完成：%s", no, target.name)
+    tasks = [(item.work, item.picks, item.fallbacks) for item in browser_selections]
+    results = download_selections(paths, tasks, force=False)
+    write_reports(paths, results, snapshot)
+    if args.save_state:
+        save_state(paths, _state_from_results(snapshot, results))
+    LOGGER.info(summarize(results))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bofgen", description="BMS 活动大包生成器")
     parser.add_argument("--event", default="BOF22")
@@ -260,6 +310,12 @@ def build_parser() -> argparse.ArgumentParser:
     pack.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
     pack.add_argument("--dry-run", action="store_true", help="只计算切分，不创建归档")
     pack.set_defaults(func=cmd_pack)
+
+    browser = sub.add_parser("browser", help="用 agent-browser 处理 OneDrive/MEGA/百度/蓝奏")
+    browser.add_argument("--only", help="只处理指定作品编号，逗号分隔")
+    browser.add_argument("--session", default="bofgen-browser", help="agent-browser 会话名")
+    browser.add_argument("--save-state", action="store_true", help="同时写入下载状态")
+    browser.set_defaults(func=cmd_browser)
     return parser
 
 
