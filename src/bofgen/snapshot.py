@@ -1,0 +1,127 @@
+"""快照：加载、冻结与作品模型。
+
+`events/<id>.toml` 是 manbow-event-data 的生成物，字段含义：
+
+- `[[entries]]`.`no`：作品编号（字符串）
+- `name`：作者名（当作艺术家）
+- `team`、`title`、`size`、`addr`（标签与链接交替的字符串数组）
+- `update`：最后更新时间（用于后续 UPDATE 包判定）
+
+FINAL STRIKER 作品在揭示前是占位行：`title == "--------"` 且 `addr` 中没有
+http 链接。识别以"是否存在 http 链接"为准。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tomllib
+from dataclasses import dataclass, field
+from datetime import date as date_cls
+from pathlib import Path
+
+from .paths import Paths
+
+FS_PLACEHOLDER_TITLE = "--------"
+
+
+@dataclass
+class Work:
+    no: int
+    title: str
+    artist: str
+    team: str
+    size_text: str
+    update: str
+    regist: str
+    addr: list[str] = field(default_factory=list)
+
+    @property
+    def urls(self) -> list[str]:
+        return [item for item in self.addr if item.startswith("http")]
+
+    @property
+    def is_revealed(self) -> bool:
+        return len(self.urls) > 0 and self.title.strip() != FS_PLACEHOLDER_TITLE
+
+    @property
+    def size_kb(self) -> float | None:
+        text = self.size_text.strip().removesuffix("KB").strip()
+        try:
+            return float(text)
+        except ValueError:
+            return None
+
+
+@dataclass
+class Snapshot:
+    date: str
+    source_path: Path
+    works: list[Work]
+
+    @property
+    def revealed(self) -> list[Work]:
+        return [work for work in self.works if work.is_revealed]
+
+    @property
+    def fs_works(self) -> list[Work]:
+        return [work for work in self.works if not work.is_revealed]
+
+    @property
+    def max_no(self) -> int:
+        return max(work.no for work in self.works)
+
+
+def load_snapshot(path: Path, date: str | None = None) -> Snapshot:
+    with path.open("rb") as handle:
+        data = tomllib.load(handle)
+    works: list[Work] = []
+    for entry in data.get("entries", []):
+        works.append(
+            Work(
+                no=int(entry["no"]),
+                title=entry.get("title", ""),
+                artist=entry.get("name", ""),
+                team=entry.get("team", ""),
+                size_text=entry.get("size", ""),
+                update=entry.get("update", ""),
+                regist=entry.get("regist", ""),
+                addr=list(entry.get("addr", [])),
+            )
+        )
+    works.sort(key=lambda work: work.no)
+    return Snapshot(date=date or date_cls.today().strftime("%Y%m%d"), source_path=path, works=works)
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def freeze(source_toml: Path, source_details: Path | None, paths: Paths, date: str | None = None) -> Snapshot:
+    """把刷新后的快照复制进暂存目录并记录元信息。"""
+    snapshot = load_snapshot(source_toml, date=date)
+    paths.ensure()
+    paths.frozen_toml.write_bytes(source_toml.read_bytes())
+    if source_details is not None and source_details.is_file():
+        paths.frozen_details.write_bytes(source_details.read_bytes())
+    frozen = load_snapshot(paths.frozen_toml, date=snapshot.date)
+    info = {
+        "event": paths.event,
+        "snapshot_id": paths.snapshot_id,
+        "date": snapshot.date,
+        "source": str(source_toml),
+        "sha256": file_sha256(paths.frozen_toml),
+        "entries": len(snapshot.works),
+        "revealed": len(snapshot.revealed),
+        "fs_pending": len(snapshot.fs_works),
+        "fs_numbers": [work.no for work in snapshot.fs_works],
+        "max_no": snapshot.max_no,
+        "frozen_at": date_cls.today().isoformat(),
+    }
+    paths.freeze_json.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _ = frozen
+    return snapshot

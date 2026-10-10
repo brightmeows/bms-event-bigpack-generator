@@ -1,0 +1,388 @@
+"""下载模块：按取件决策把原始包取到暂存目录。
+
+支持自动下载的来源：Google Drive（gdown）、Dropbox、MediaFire、自建直连。
+OneDrive、MEGA、百度、蓝奏等需要浏览器会话的来源进入手动队列，由
+agent-browser 或人工处理。
+
+落盘约定：文件放到 `raw/<no> <slug>.<ext>`；扩展名按文件魔数纠正，保证
+`bms-resource-scripts` 的解压分发（按后缀）正确。下载中的临时文件放在
+`cache/dl/` 下。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import requests
+
+from .paths import Paths
+from .select import Candidate
+from .snapshot import Snapshot, Work
+
+LOGGER = logging.getLogger("bofgen.download")
+
+BROWSER_KINDS = {"onedrive", "mega", "baidu", "lanzou"}
+AUTO_KINDS = {"gdrive_file", "dropbox_file", "dropbox_folder", "mediafire", "direct"}
+
+HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"),
+    "Accept-Language": "ja,en;q=0.8,zh-CN;q=0.6",
+}
+
+MEDIAFIRE_DIRECT_RE = re.compile(r"https://download[^\s\"'<>]+\.mediafire\.com/[^\s\"'<>]+")
+
+MAGIC_EXTENSIONS: list[tuple[bytes, str]] = [
+    (b"PK\x03\x04", ".zip"),
+    (b"PK\x05\x06", ".zip"),
+    (b"7z\xbc\xaf\x27\x1c", ".7z"),
+    (b"Rar!\x1a\x07", ".rar"),
+]
+
+_thread_local = threading.local()
+_download_lock = threading.Lock()
+
+
+def _session() -> requests.Session:
+    session = getattr(_thread_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.headers.update(HEADERS)
+        _thread_local.session = session
+    return session
+
+
+@dataclass
+class DownloadOutcome:
+    url: str
+    path: Path | None = None
+    size: int = 0
+    error: str = ""
+    substituted_for: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.path is not None and self.size > 0
+
+
+@dataclass
+class WorkDownload:
+    no: int
+    outcomes: list[DownloadOutcome] = field(default_factory=list)
+    browser_urls: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def files(self) -> list[Path]:
+        return [outcome.path for outcome in self.outcomes if outcome.ok and outcome.path is not None]
+
+    @property
+    def status(self) -> str:
+        if self.browser_urls:
+            return "browser"
+        if self.errors:
+            return "failed"
+        return "done"
+
+
+def slugify(text: str, fallback: str = "pack") -> str:
+    cleaned = re.sub(r"[\\/:*?\"<>|\r\n\t]+", "_", text).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = cleaned.strip(" ._-")
+    return cleaned[:60] or fallback
+
+
+def _slug_from_url(url: str) -> str:
+    base = url.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+    if base in ("", "view", "file", "uc", "folders"):
+        return ""
+    return slugify(base)
+
+
+def _known_extension(candidate: Candidate) -> str:
+    text = f"{candidate.label} {candidate.url}".lower()
+    for extension in (".7z", ".rar", ".zip", ".mp4", ".bms", ".bmson", ".wav", ".flac", ".ogg"):
+        if extension in text:
+            return extension
+    return ""
+
+
+def _sniff_extension(path: Path) -> str | None:
+    with path.open("rb") as handle:
+        head = handle.read(8)
+    for magic, extension in MAGIC_EXTENSIONS:
+        if head.startswith(magic):
+            return extension
+    if head.startswith(b"BMSON") or head.lstrip()[:1] == b"{":
+        return ".bmson"
+    return None
+
+
+def _dest_base(paths: Paths, work: Work, candidate: Candidate, index: int) -> Path:
+    slug = slugify(candidate.label) if candidate.label.strip() else ""
+    if len(slug) < 3 or slug == "pack":
+        slug = _slug_from_url(candidate.url) or slug or f"pack{index}"
+    return paths.raw_dir / f"{work.no} {slug}"
+
+
+def _finalize(paths: Paths, work: Work, candidate: Candidate, index: int, tmp_path: Path) -> Path:
+    base = _dest_base(paths, work, candidate, index)
+    guessed = _known_extension(candidate)
+    sniffed = _sniff_extension(tmp_path)
+    if sniffed is not None:
+        extension = sniffed
+    elif guessed:
+        extension = guessed
+    elif tmp_path.suffix and tmp_path.suffix not in {".part", ".bin"}:
+        extension = tmp_path.suffix
+    else:
+        extension = ".zip"
+    dest = base.with_suffix(extension)
+    counter = 2
+    while dest.exists() and dest.stat().st_size > 0 and dest != tmp_path:
+        dest = base.with_name(base.name + f"_{counter}").with_suffix(extension)
+        counter += 1
+    tmp_path.replace(dest)
+    return dest
+
+
+def _download_gdrive(candidate: Candidate, tmp_path: Path) -> None:
+    import gdown
+
+    result = gdown.download(candidate.url, output=str(tmp_path), quiet=True, resume=True)
+    if result is None or not tmp_path.is_file():
+        raise RuntimeError("gdown 未产出文件")
+
+
+def _normalize_dropbox(url: str) -> str:
+    if "dl=" in url:
+        return re.sub(r"dl=\d", "dl=1", url)
+    separator = "&" if "?" in url else "?"
+    return f"{url}{separator}dl=1"
+
+
+def _mediafire_direct_url(candidate: Candidate) -> str:
+    response = _session().get(candidate.url, timeout=(15, 60), headers=HEADERS)
+    response.raise_for_status()
+    match = MEDIAFIRE_DIRECT_RE.search(response.text)
+    if not match:
+        raise RuntimeError("未能从 MediaFire 页面解析出直链")
+    return match.group(0)
+
+
+def _resolve_http_url(candidate: Candidate) -> str:
+    if candidate.kind in {"dropbox_file", "dropbox_folder"}:
+        return _normalize_dropbox(candidate.url)
+    if candidate.kind == "mediafire":
+        return _mediafire_direct_url(candidate)
+    return candidate.url
+
+
+def _download_http(candidate: Candidate, tmp_path: Path) -> None:
+    url = _resolve_http_url(candidate)
+    existing = tmp_path.stat().st_size if tmp_path.is_file() else 0
+    headers = dict(HEADERS)
+    if existing > 0:
+        headers["Range"] = f"bytes={existing}-"
+    with _session().get(url, stream=True, timeout=(15, 600), headers=headers) as response:
+        if response.status_code == 416 and existing > 0:
+            return  # 服务器认为已完整
+        response.raise_for_status()
+        resumed = response.status_code == 206 and existing > 0
+        mode = "ab" if resumed else "wb"
+        written = existing if resumed else 0
+        if resumed:
+            match = re.match(r"bytes \d+-\d+/(\d+)", response.headers.get("Content-Range", ""))
+            expected_total = int(match.group(1)) if match else None
+        else:
+            length = response.headers.get("Content-Length")
+            expected_total = int(length) if length is not None else None
+        with tmp_path.open(mode) as handle:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                written += len(chunk)
+        if expected_total is not None and written != expected_total:
+            raise RuntimeError(f"下载不完整：{written}/{expected_total} 字节")
+
+
+def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: int, retries: int = 3) -> DownloadOutcome:
+    outcome = DownloadOutcome(url=candidate.url)
+    if candidate.kind not in AUTO_KINDS:
+        outcome.error = f"需要浏览器或人工处理（{candidate.kind}）"
+        return outcome
+    tmp_path = paths.cache_dir / "dl" / f"{work.no}-{index}.part"
+    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    last_error = ""
+    retryable = (
+        requests.exceptions.ChunkedEncodingError,
+        requests.exceptions.ConnectionError,
+        requests.exceptions.Timeout,
+    )
+    for attempt in range(1, retries + 1):
+        try:
+            if candidate.kind == "gdrive_file":
+                _download_gdrive(candidate, tmp_path)
+            else:
+                _download_http(candidate, tmp_path)
+            if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+                raise RuntimeError("产出文件为空")
+            outcome.path = _finalize(paths, work, candidate, index, tmp_path)
+            outcome.size = outcome.path.stat().st_size
+            LOGGER.info("No.%s 下载完成：%s（%.1f MB）", work.no, outcome.path.name, outcome.size / 1048576)
+            return outcome
+        except Exception as exc:  # noqa: BLE001 - 统一重试后记录
+            last_error = f"{type(exc).__name__}: {exc}"
+            LOGGER.warning("No.%s 下载失败（第 %s 次）：%s（%s）", work.no, attempt, candidate.url, last_error)
+            if tmp_path.exists() and not isinstance(exc, retryable):
+                tmp_path.unlink()
+    outcome.error = last_error
+    return outcome
+
+
+def load_state(paths: Paths) -> dict[str, object]:
+    if paths.downloads_json.is_file():
+        return dict(json.loads(paths.downloads_json.read_text(encoding="utf-8")))
+    return {}
+
+
+def save_state(paths: Paths, state: dict[str, object]) -> None:
+    paths.downloads_json.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _existing_files(paths: Paths, work: Work) -> list[Path]:
+    return sorted(path for path in paths.raw_dir.glob(f"{work.no} *") if path.is_file() and path.stat().st_size > 0)
+
+
+def download_selections(
+    paths: Paths,
+    tasks: Iterable[tuple[Work, list[Candidate], list[Candidate]]],
+    workers: int = 4,
+    per_host: int = 2,
+    gdrive_host: int = 3,
+    force: bool = False,
+    on_progress: Callable[[dict[int, WorkDownload]], None] | None = None,
+) -> dict[int, WorkDownload]:
+    """tasks 为 (作品, 选定候选, 备用候选) 序列；返回逐作品结果。"""
+    paths.ensure()
+    results: dict[int, WorkDownload] = {}
+    lock = threading.Lock()
+    host_semaphores = {
+        "gdrive_file": threading.Semaphore(gdrive_host),
+        "other": threading.Semaphore(per_host),
+    }
+
+    def semaphore_for(candidate: Candidate) -> threading.Semaphore:
+        return host_semaphores["gdrive_file"] if candidate.kind == "gdrive_file" else host_semaphores["other"]
+
+    def run_work(work: Work, picks: list[Candidate], fallbacks: list[Candidate]) -> WorkDownload:
+        record = WorkDownload(no=work.no)
+        downloaded_urls: set[str] = set()
+        if not force:
+            existing = _existing_files(paths, work)
+            auto_count = len([c for c in picks if c.kind in AUTO_KINDS])
+            if existing and auto_count and len(existing) >= auto_count:
+                record.outcomes = [
+                    DownloadOutcome(url="(existing)", path=path, size=path.stat().st_size) for path in existing
+                ]
+                return record
+        for index, candidate in enumerate(picks):
+            if candidate.kind in BROWSER_KINDS:
+                record.browser_urls.append(candidate.url)
+                continue
+            with semaphore_for(candidate):
+                outcome = download_candidate(paths, work, candidate, index)
+            if outcome.ok:
+                downloaded_urls.add(candidate.url)
+                record.outcomes.append(outcome)
+                continue
+            # 首选失败：按备用顺序取一个未用过的替代
+            substitute = next(
+                (
+                    fallback
+                    for fallback in fallbacks
+                    if fallback.url not in downloaded_urls and fallback.kind in AUTO_KINDS
+                ),
+                None,
+            )
+            if substitute is None:
+                record.errors.append(f"取件 {candidate.label or candidate.url} 失败：{outcome.error}")
+                continue
+            with semaphore_for(substitute):
+                fallback_outcome = download_candidate(paths, work, substitute, 100 + index)
+            if fallback_outcome.ok:
+                fallback_outcome.substituted_for = candidate.url
+                downloaded_urls.add(substitute.url)
+                record.outcomes.append(fallback_outcome)
+                LOGGER.warning("No.%s 使用备用链接：%s", work.no, substitute.label or substitute.url)
+            else:
+                record.errors.append(
+                    f"取件 {candidate.label or candidate.url} 及其备用 {substitute.url} 均失败："
+                    f"{fallback_outcome.error}"
+                )
+        for candidate in picks:
+            if candidate.kind in BROWSER_KINDS and candidate.url not in record.browser_urls:
+                record.browser_urls.append(candidate.url)
+        return record
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures: dict[Future[WorkDownload], Work] = {}
+        for work, picks, fallbacks in tasks:
+            futures[executor.submit(run_work, work, picks, fallbacks)] = work
+        for future in as_completed(futures):
+            work = futures[future]
+            try:
+                record = future.result()
+            except Exception as exc:  # noqa: BLE001 - 保证逐作品隔离
+                record = WorkDownload(no=work.no, errors=[f"{type(exc).__name__}: {exc}"])
+            with lock:
+                results[work.no] = record
+                if on_progress is not None:
+                    on_progress(dict(results))
+    return results
+
+
+def write_reports(paths: Paths, results: dict[int, WorkDownload], snapshot: Snapshot) -> None:
+    works = {work.no: work for work in snapshot.revealed}
+    failed_lines = ["# 下载与处理失败清单", ""]
+    manual_lines = ["# 需浏览器或人工下载清单", ""]
+    for no in sorted(results):
+        record = results[no]
+        work = works.get(no)
+        title = work.title if work else ""
+        if record.browser_urls:
+            manual_lines.append(f"## No.{no} {title}")
+            for url in record.browser_urls:
+                manual_lines.append(f"- {url}")
+            manual_lines.append("")
+        for outcome in record.outcomes:
+            if outcome.substituted_for:
+                failed_lines.append(
+                    f"- No.{no} {title}：首选链接失败，已用备用 {outcome.path.name if outcome.path else ''}"
+                )
+        if record.errors:
+            failed_lines.append(f"## No.{no} {title}")
+            failed_lines.extend(f"- {error}" for error in record.errors)
+            failed_lines.append("")
+    if len(failed_lines) == 2:
+        failed_lines.append("无。")
+    if len(manual_lines) == 2:
+        manual_lines.append("无。")
+    paths.failed_md.write_text("\n".join(failed_lines) + "\n", encoding="utf-8")
+    (paths.staging / "manual.md").write_text("\n".join(manual_lines) + "\n", encoding="utf-8")
+
+
+def summarize(results: dict[int, WorkDownload]) -> str:
+    done = sum(1 for record in results.values() if record.status == "done")
+    browser = sum(1 for record in results.values() if record.status == "browser")
+    failed = sum(1 for record in results.values() if record.status == "failed")
+    files = sum(len(record.files) for record in results.values())
+    total = sum(size for record in results.values() for size in [sum(o.size for o in record.outcomes if o.ok)])
+    return f"完成 {done}，待浏览器 {browser}，失败 {failed}；文件 {files} 个，共 {total / 1073741824:.2f} GiB"
