@@ -8,11 +8,13 @@ import logging
 import sys
 from pathlib import Path
 
-from .download import WorkDownload, download_selections, save_state, summarize, write_reports
+from .download import WorkDownload, download_selections, load_state, save_state, summarize, write_reports
 from .listing import list_gdrive_folder
 from .paths import Paths, resolve_paths
+from .process import load_process_state, process_all, save_process_state, write_failed_report
 from .select import SelectionTable, apply_overrides, build_table, write_ambiguous_md, write_csv
 from .snapshot import Snapshot, freeze, load_snapshot
+from .verify import find_raw_files, find_work_dir
 
 LOGGER = logging.getLogger("bofgen")
 
@@ -120,6 +122,84 @@ def cmd_download(args: argparse.Namespace) -> int:
     return 0
 
 
+def _prior_works(paths: Paths) -> dict[str, object]:
+    state = load_process_state(paths)
+    works = state.get("works", {})
+    return works if isinstance(works, dict) else {}
+
+
+def cmd_process(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    snapshot = load_snapshot(paths.frozen_toml)
+    only = {int(token) for token in args.only.split(",")} if args.only else None
+    if only is not None:
+        snapshot = Snapshot(date=snapshot.date, source_path=snapshot.source_path, works=snapshot.works)
+        snapshot.works = [work for work in snapshot.works if work.no in only]
+    results = process_all(
+        paths,
+        snapshot,
+        remove_media=not args.no_cleanup,
+        prior_state=_prior_works(paths),
+    )
+    failing = write_failed_report(paths, results)
+    save_process_state(paths, results)
+    processed = sum(1 for result in results.values() if result.status in {"processed", "skipped"})
+    pending = sum(1 for result in results.values() if result.status == "pending")
+    LOGGER.info("处理完成 %s，待处理 %s，失败 %s", processed, pending, len(failing))
+    if failing:
+        LOGGER.warning("失败作品：%s", ", ".join(f"No.{no}" for no in failing))
+        LOGGER.warning("失败清单：%s", paths.staging / "processing-failed.md")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    snapshot = load_snapshot(paths.frozen_toml)
+    downloads = load_state(paths)
+    processed = load_process_state(paths)
+    works_state_raw = downloads.get("works", {})
+    works_state = works_state_raw if isinstance(works_state_raw, dict) else {}
+    processed_raw = processed.get("works", {})
+    processed_works = processed_raw if isinstance(processed_raw, dict) else {}
+    pending_download: list[int] = []
+    downloaded: list[int] = []
+    for work in snapshot.revealed:
+        if find_raw_files(paths.raw_dir, work.no) or find_raw_files(paths.manual_dir, work.no):
+            downloaded.append(work.no)
+        elif find_work_dir(paths.event_dir, work.no) is not None:
+            downloaded.append(work.no)
+        else:
+            pending_download.append(work.no)
+    processed_ok = [
+        int(no)
+        for no, value in processed_works.items()
+        if isinstance(value, dict) and value.get("status") in {"processed", "skipped"}
+    ]
+    failed = [
+        int(no) for no, value in processed_works.items() if isinstance(value, dict) and value.get("status") == "failed"
+    ]
+    browser = [int(no) for no, value in works_state.items() if isinstance(value, dict) and value.get("browser")]
+    LOGGER.info(
+        "作品 %s：已下载/已处理 %s，待下载 %s，已处理 %s，处理失败 %s，待浏览器 %s",
+        len(snapshot.revealed),
+        len(downloaded),
+        len(pending_download),
+        len(processed_ok),
+        len(failed),
+        len(browser),
+    )
+    if pending_download:
+        LOGGER.info(
+            "待下载：%s",
+            ", ".join(str(no) for no in pending_download[:40]) + (" …" if len(pending_download) > 40 else ""),
+        )
+    if failed:
+        LOGGER.info("处理失败：%s", ", ".join(str(no) for no in failed))
+    if browser:
+        LOGGER.info("待浏览器：%s", ", ".join(str(no) for no in browser))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bofgen", description="BMS 活动大包生成器")
     parser.add_argument("--event", default="BOF22")
@@ -143,6 +223,14 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument("--per-host", type=int, default=2, help="其他来源单站并发数")
     download.add_argument("--force", action="store_true", help="忽略已存在的原始包")
     download.set_defaults(func=cmd_download)
+
+    process = sub.add_parser("process", help="解压、命名并 HQ 化原始包")
+    process.add_argument("--only", help="只处理指定作品编号，逗号分隔")
+    process.add_argument("--no-cleanup", action="store_true", help="跳过冗余媒体清理")
+    process.set_defaults(func=cmd_process)
+
+    status = sub.add_parser("status", help="查看当前进度")
+    status.set_defaults(func=cmd_status)
     return parser
 
 
