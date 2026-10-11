@@ -22,7 +22,7 @@
 
 ## 命令
 
-提交前钩子与 CI 与 `bms-resource-scripts` 同一套（ruff、format、ty、markdownlint、中文引号、混淆字符、提交信息）。钩子只检查不写入。
+提交前钩子与 `bms-resource-scripts` 同一套（ruff、format、ty、markdownlint、中文引号、混淆字符、提交信息）。钩子只检查不写入；本仓库不配置 CI。
 
 ```bash
 pre-commit install       # 安装 pre-commit 与 commit-msg 钩子
@@ -44,7 +44,7 @@ uv run ty check
 
 ## 诊断注意
 
-- `bms-resource-scripts` 是 path 依赖，要求与本仓库同级（`../bms-resource-scripts`）；缺失时 `uv sync` 直接失败，CI 需先克隆相邻仓库。
+- `bms-resource-scripts` 是 path 依赖，要求与本仓库同级（`../bms-resource-scripts`）；缺失时 `uv sync` 直接失败。
 - GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连。
 - MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；百度与蓝奏等仍建议手动取回。
 - `flac` 命令行编码器不支持 32 位浮点 WAV（format type 3），转换失败后保留原文件并记警告。
