@@ -8,7 +8,7 @@ BMS 活动大包生成器。以 manbow 活动数据为依据，自动完成：�
 
 - Python 3.12 以上，使用 [uv](https://docs.astral.sh/uv/) 管理依赖
 - `7z`（打包）、`flac`（HQ 化）
-- 本机克隆的 [bms-resource-scripts](https://github.com/brightmeows/bms-resource-scripts)（复用解压、命名与 HQ 转换函数）
+- [bms-resource-scripts](https://github.com/brightmeows/bms-resource-scripts) 与本仓库同级存放（`../bms-resource-scripts`，作为 path 依赖自动安装）
 - 可选：`agent-browser`（OneDrive、MEGA 等需要浏览器会话的来源）
 
 ## 使用
@@ -48,7 +48,6 @@ uv run bofgen status
 | 暂存（原始包、状态、报告） | `~/BMSCharts/Cache/BOF22Packs/` | `BOFGEN_STAGING` |
 | 作品目录 | `~/BMSCharts/Events/BOF22/` | `BOFGEN_EVENT_DIR` |
 | 大包输出 | `~/BMSCharts/Events/BOF22-Packages/` | `BOFGEN_PACKAGES_DIR` |
-| bms-resource-scripts | `~/Codes/bms-resource-scripts/` | `BMS_RESOURCE_SCRIPTS` |
 
 暂存目录中的关键文件：
 
@@ -58,7 +57,7 @@ uv run bofgen status
 - `downloads.json`：下载状态
 - `failed.md`、`manual.md`：下载失败与需人工下载清单
 - `process.json`、`processing-failed.md`：处理与校验状态
-- `manual/`：手动补件目录，文件名以 `<编号> ` 开头
+- `manual/`：手动补件目录，文件名以 `<编号>` 开头
 
 输出目录中的 `manifest.csv` 记录每个作品的取件链接与大小，`SHA256SUMS` 记录每个归档的 SHA-256。
 
@@ -72,7 +71,11 @@ uv run bofgen status
 
 ## 开发
 
+仓库约定、命令与钩子说明见 [AGENTS.md](AGENTS.md)；包内模块契约见 [src/bofgen/AGENTS.md](src/bofgen/AGENTS.md)。提交前安装钩子：
+
 ```bash
-uv run ruff check src
-uv run mypy src
+pre-commit install
+pre-commit run --all-files
 ```
+
+`uv run ruff check --fix .` 与 `uv run ty check` 分别做 lint 修复与类型检查。

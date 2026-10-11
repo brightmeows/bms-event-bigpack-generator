@@ -1,0 +1,52 @@
+# bms-event-bigpack-generator
+
+## 项目定位
+
+以 manbow 活动数据为权威源生成活动大包：快照冻结、取件决策、下载、解压与命名、HQ 化、4GiB 切分打包、清单与 SHA-256。解压、命名与 HQ 转换复用 `bms-resource-scripts`（本仓库以 path 依赖安装其发行包），不重复实现该流水线。
+
+文档分工：命令用法见 [README.md](README.md)，执行口径与第一组产出见 [docs/requirement.md](docs/requirement.md) 与 [docs/requirement-append.md](docs/requirement-append.md)，包内模块契约见 [src/bofgen/AGENTS.md](src/bofgen/AGENTS.md)。
+
+## 管道
+
+`snapshot` → `select` → `download` / `browser` → `process` → `pack`，`status` 查看进度。
+
+| 子命令 | 作用 |
+| --- | --- |
+| `snapshot` | 冻结 manbow 数据快照到暂存目录（区分已揭示作品与 FINAL STRIKER 占位） |
+| `select` | 生成取件决策表与歧义清单；人工覆写写 `selection-overrides.json` |
+| `download` | 自动下载 GDrive/Dropbox/MediaFire/自建直连，断点续传，失败重试与备用链接 |
+| `browser` | 用 agent-browser 兜底 OneDrive/MEGA 等需要浏览器会话的来源 |
+| `process` | 解压、按 BMS 命名、递归 HQ 化；成功后删除原始包，失败保留 |
+| `pack` | 按 4GiB 切分、生成 7z、`manifest.csv` 与 `SHA256SUMS` |
+| `status` | 汇总已下载、已处理、待下载、待浏览器与失败数 |
+
+## 命令
+
+提交前钩子与 CI 与 `bms-resource-scripts` 同一套（ruff、format、ty、markdownlint、中文引号、混淆字符、提交信息）。钩子只检查不写入。
+
+```bash
+pre-commit install       # 安装 pre-commit 与 commit-msg 钩子
+pre-commit run --all-files
+uv run ruff check --fix . && uv run ruff format .   # 修复
+uv run ty check
+```
+
+## 约定
+
+- 权威源唯一：ruff/ty 配置在 `pyproject.toml`，打包口径在 `docs/requirement-append.md`，产出记录在输出目录的 `manifest.csv` 与 `SHA256SUMS`；代码与文档不重复这些事实。
+- 目录：暂存 `~/BMSCharts/Cache/BOF22Packs/`，作品目录 `~/BMSCharts/Events/BOF22/`，输出 `~/BMSCharts/Events/BOF22-Packages/`；均可用 `BOFGEN_*` 环境变量覆盖。
+- 包名 `<event>-<date>-<type_order>-<type>-<startno>-<endno>.7z`；单包压缩前严格小于 4GiB；归档根直挂作品目录。
+- 取件规则：最高音质加最高画质自动判定，无法判定的歧义项列清单人工确认；覆写必须写 `reason`。
+- 失败门禁：任一作品下载、解压、命名或解析失败时拒绝打包；浮点 WAV 与源包损坏 WAV 保留原样、仅记警告（理由与判据见需求补充文档）。
+- 状态文件是唯一进度来源：`freeze.json`、`selection.csv`、`downloads.json`、`process.json`、`failed.md`、`manual.md`；报告由状态重建，不手工修补。
+- 复杂度豁免集中登记在 `pyproject.toml` 的 `[tool.ruff.lint.per-file-ignores]`，新增豁免必须写明理由。
+- 提交信息遵循 Conventional Commits（简中），scope 用模块名（如 `download`、`pack`、`hooks`、`agents`）。
+
+## 诊断注意
+
+- `bms-resource-scripts` 是 path 依赖，要求与本仓库同级（`../bms-resource-scripts`）；缺失时 `uv sync` 直接失败，CI 需先克隆相邻仓库。
+- GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连。
+- MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；百度与蓝奏等仍建议手动取回。
+- `flac` 命令行编码器不支持 32 位浮点 WAV（format type 3），转换失败后保留原文件并记警告。
+- HQ 转换按目录逐层执行（`process` 会递归子目录，如 `keysounds/`），调用 `bms-resource-scripts` 的函数本身只处理单层。
+- 使用前确认外部命令存在：`7z`（打包）、`flac`（HQ 化）、`agent-browser`（兜底下载）。

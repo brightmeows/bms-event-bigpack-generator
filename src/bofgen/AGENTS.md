@@ -1,0 +1,30 @@
+# src/bofgen/ — 生成器包
+
+## 结构
+
+| 模块 | 职责 |
+| --- | --- |
+| `paths` | 路径解析（暂存、作品目录、输出目录）与 `BOFGEN_*` 环境变量 |
+| `snapshot` | 快照加载、FINAL STRIKER 占位识别、冻结与元信息 |
+| `select` | 候选评分、镜像判定、歧义标记与人工覆写 |
+| `listing` | GDrive 文件夹列举（gdown） |
+| `download` | 各来源下载、断点续传、状态与报告重建 |
+| `browser` | agent-browser 兜底下载（打开页面、点击下载控件、轮询落盘） |
+| `process` | 解压、按 BMS 命名、递归 HQ 化、原始包清理 |
+| `verify` | 逐作品校验与 WAV 编码识别 |
+| `pack` | 4GiB 切分、7z 创建与校验、清单与 SHA-256 |
+| `cli` | 子命令入口与参数解析 |
+
+## 契约
+
+- 状态文件写在暂存目录，字段与语义见 `docs/requirement-append.md`；报告（`failed.md`、`manual.md`、`manifest.csv`）由状态重建。
+- 外部边界只有三类：`bms-resource-scripts`（模块级导入，不复制其实现）、`agent-browser`（子进程 CLI）、`7z`/`flac`（外部命令）。新增外部依赖要同步 `pyproject.toml` 与 AGENTS.md 的诊断注意。
+- 业务常量集中在模块顶部（如 `verify` 的 WAV 头常量、`select` 的相似度阈值、`download` 的 slug 长度与报告行数、`cli` 的 `STATUS_SAMPLE_LIMIT`）；CLI 层不再定义业务常量。
+- 单作品失败隔离：`process` 与 `download` 的逐作品循环捕获异常并记录到结果对象，不中断整批。
+
+## 坑
+
+- 依赖 `bms-resource-scripts` 的顶层模块名（`bms`、`fs`、`media`、`options`）；上游改签名或改包名需同步本包与 `uv.lock`。
+- `process` 可重复执行：已有合法目录会跳过；`--reconvert` 用于对已处理作品重跑 HQ 转换（例如补齐子目录 WAV）。
+- `pack` 在存在未就绪或校验失败作品时拒绝出包，并写 `pack-blocked.json`；`--reuse-archives` 只重建清单与哈希。
+- 下载临时文件在 `cache/dl/`，产物按魔数纠正扩展名后落 `raw/`；重跑靠已有文件跳过，不依赖列表顺序。

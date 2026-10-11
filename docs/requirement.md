@@ -13,6 +13,7 @@
 
 见 `git@github:brightmeows/bms-resource-scripts`。
 尤其注意以下功能：
+
 1. 目录命名
 2. 原包转HQ版包（我的整理目标就是HQ版包）
 3. 目录内容同步
@@ -24,12 +25,14 @@
 例如：`BOF22-20261011-1-NEW-GENERAL-001-195.7z`
 
 参数解释：
+
 - `event`：活动标识
 - `date`：打包日期
 - `type_order` / `type`：打包类型，见下文
 - `startno` / `endno`：作品编号范围（两端包含）
 
 打包类型如下，编号即为`type_order`的值：
+
 1. `NEW-GENERAL`：新的非Final Striker作品。
 2. `NEW-FINAL-STRIKER`：新的Final Striker作品。
 3. `UPDATE`：对已有作品的更新。
