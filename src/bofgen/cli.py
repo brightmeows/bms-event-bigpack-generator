@@ -158,6 +158,7 @@ def cmd_process(args: argparse.Namespace) -> int:
         snapshot,
         remove_media=not args.no_cleanup,
         prior_state=_prior_works(paths),
+        force_reconvert=args.reconvert,
     )
     failing = write_failed_report(paths, results)
     save_process_state(paths, results)
@@ -306,6 +307,7 @@ def build_parser() -> argparse.ArgumentParser:
     process = sub.add_parser("process", help="解压、命名并 HQ 化原始包")
     process.add_argument("--only", help="只处理指定作品编号，逗号分隔")
     process.add_argument("--no-cleanup", action="store_true", help="跳过冗余媒体清理")
+    process.add_argument("--reconvert", action="store_true", help="对已处理作品重新执行 HQ 转换")
     process.set_defaults(func=cmd_process)
 
     status = sub.add_parser("status", help="查看当前进度")

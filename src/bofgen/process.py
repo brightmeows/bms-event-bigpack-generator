@@ -107,7 +107,24 @@ def _unpack_raws(
     return target
 
 
-def process_work(paths: Paths, work: Work, scripts: dict[str, object]) -> ProcessResult:
+def _walk_dirs(root: Path) -> list[Path]:
+    dirs = [root]
+    for child in sorted(root.rglob("*")):
+        if child.is_dir():
+            dirs.append(child)
+    return dirs
+
+
+def _transfer_audio_recursive(transfer: object, preset: object, work_dir: Path) -> None:
+    """递归转换作品目录（含子目录）中的所有 WAV。"""
+    assert callable(transfer)
+    for dir_path in _walk_dirs(work_dir):
+        has_wav = any(path.is_file() and path.suffix.lower() == ".wav" for path in dir_path.iterdir())
+        if has_wav:
+            transfer(dir_path, ["wav"], [preset], remove_origin_file_when_success=True)
+
+
+def process_work(paths: Paths, work: Work, scripts: dict[str, object], force_reconvert: bool = False) -> ProcessResult:
     result = ProcessResult(no=work.no, status="pending")
     raws = find_raw_files(paths.raw_dir, work.no) + find_raw_files(paths.manual_dir, work.no)
     existing = find_work_dir(paths.event_dir, work.no)
@@ -119,7 +136,7 @@ def process_work(paths: Paths, work: Work, scripts: dict[str, object]) -> Proces
             result.status = "failed"
             result.errors.append("存在未命名的残留目录且没有原始包，需人工检查")
             return result
-    if existing is not None and not existing.name.strip().isdigit():
+    if existing is not None and not existing.name.strip().isdigit() and not force_reconvert:
         check = verify_work(paths, work.no)
         if check.ok:
             result.status = "skipped"
@@ -147,8 +164,7 @@ def process_work(paths: Paths, work: Work, scripts: dict[str, object]) -> Proces
             raise RuntimeError("解压与命名后仍未找到作品目录")
         transfer = scripts["transfer_audio"]
         preset = scripts["AUDIO_PRESET_FLAC"]
-        assert callable(transfer)
-        transfer(work_dir, ["wav"], [preset], remove_origin_file_when_success=True)
+        _transfer_audio_recursive(transfer, preset, work_dir)
         result.status = "processed"
     except Exception as exc:  # noqa: BLE001 - 逐作品隔离
         result.status = "failed"
@@ -178,7 +194,11 @@ def _cleanup_raws(paths: Paths, no: int, raws: list[Path]) -> None:
 
 
 def process_all(
-    paths: Paths, snapshot: Snapshot, remove_media: bool = True, prior_state: dict[str, object] | None = None
+    paths: Paths,
+    snapshot: Snapshot,
+    remove_media: bool = True,
+    prior_state: dict[str, object] | None = None,
+    force_reconvert: bool = False,
 ) -> dict[int, ProcessResult]:
     scripts = _import_scripts(paths)
     results: dict[int, ProcessResult] = {}
@@ -186,7 +206,8 @@ def process_all(
     for work in snapshot.revealed:
         previous = prior.get(str(work.no))
         if (
-            isinstance(previous, dict)
+            not force_reconvert
+            and isinstance(previous, dict)
             and previous.get("status") in {"processed", "skipped"}
             and find_work_dir(paths.event_dir, work.no) is not None
         ):
@@ -197,7 +218,7 @@ def process_all(
                 warnings=list(previous.get("warnings", [])),
             )
             continue
-        result = process_work(paths, work, scripts)
+        result = process_work(paths, work, scripts, force_reconvert=force_reconvert)
         results[work.no] = result
         if result.status == "processed":
             LOGGER.info("No.%s 处理完成：%s", work.no, result.dir_name or work.title)

@@ -66,7 +66,7 @@ manbow 列表页的 EntryBMS 计数器与实际作品行数不一致（当日计
 
 作品目录为 `<EVENT_DIR>/<no>. <title> [<artist>]/`，标题与艺术家取自 BMS/BMSON 文件内容，沿用 `append_name_by_bms`（特殊字符全角化）。
 
-HQ 化沿用现有规则：WAV 转 FLAC；同名冗余媒体按 mp4 优于 avi/wmv/mpg/mpeg、flac 或 wav 优于 ogg、flac 优于 wav、mpg 优于 wmv 的顺序删除。转换失败的原始文件保留，并按失败处理。
+HQ 化沿用现有规则：WAV 转 FLAC（递归覆盖子目录）；同名冗余媒体按 mp4 优于 avi/wmv/mpg/mpeg、flac 或 wav 优于 ogg、flac 优于 wav、mpg 优于 wmv 的顺序删除。转换失败的原始文件保留，并按失败处理。浮点 WAV（flac 编码器不支持）与 data 块损坏的 WAV 保留原样，只记警告。
 
 ### 逐作品校验
 
@@ -106,12 +106,21 @@ type 4（APPEND-SABUN）：评价期结束后的差分追加，按原需求文�
 
 | 归档 | 作品数 | 压缩前大小 | 归档大小 |
 | --- | --- | --- | --- |
-| BOF22-20261011-1-NEW-GENERAL-001-053.7z | 46 | 3.97 GiB | 3.28 GiB |
-| BOF22-20261011-1-NEW-GENERAL-054-109.7z | 49 | 3.94 GiB | 3.49 GiB |
-| BOF22-20261011-1-NEW-GENERAL-110-163.7z | 46 | 3.86 GiB | 3.28 GiB |
-| BOF22-20261011-1-NEW-GENERAL-164-196.7z | 30 | 2.99 GiB | 2.25 GiB |
+| BOF22-20261011-1-NEW-GENERAL-001-055.7z | 48 | 3.89 GiB | 3.37 GiB |
+| BOF22-20261011-1-NEW-GENERAL-056-114.7z | 51 | 3.98 GiB | 3.53 GiB |
+| BOF22-20261011-1-NEW-GENERAL-115-165.7z | 44 | 3.96 GiB | 3.27 GiB |
+| BOF22-20261011-1-NEW-GENERAL-166-196.7z | 28 | 2.42 GiB | 2.04 GiB |
 
-SHA-256 记录在输出目录 `SHA256SUMS`，作品清单在 `manifest.csv`（含取件链接与警告）。
+压缩前合计 14.26 GiB，归档合计 12.20 GiB。`SHA256SUMS`：
+
+```
+2e728e7970073ce129640155447ec2a76ca2c7e9b1a13af0569e7b1ba0d10023  BOF22-20261011-1-NEW-GENERAL-001-055.7z
+fe22b7094bea7991b9a7338dfaa33664fc23496e40ffbe4fb0044ec711a9d135  BOF22-20261011-1-NEW-GENERAL-056-114.7z
+b17da3860ee088febc89a05d12006971be2e55f7f910e3fcd4211440c8356fd6  BOF22-20261011-1-NEW-GENERAL-115-165.7z
+910a32b251bd27e169f6aca1e0c00af24e4885a0b00ed08cb60c206c6d6cc4bd  BOF22-20261011-1-NEW-GENERAL-166-196.7z
+```
+
+作品清单在 `manifest.csv`（含取件链接与警告）。
 
 ### 下载渠道处置
 
@@ -119,10 +128,12 @@ SHA-256 记录在输出目录 `SHA256SUMS`，作品清单在 `manifest.csv`（�
 
 人工覆写 4 项：No.49（声明大小存疑，照常尝试）、No.64（只取 HQ mp4）、No.78（取 10/10 修复链接）、No.185（主包加高画质 BGA 合并）。
 
-### 警告与待决事项
+### 警告与已决事项
 
 浮点 WAV：9 个作品（12, 43, 50, 73, 134, 164, 165, 169, 194）共 2049 个 32 位浮点 WAV，flac 编码器不支持（format type 3），按裁定保留原样，不阻塞打包。
 
 损坏 WAV：No.165 有 3 个 data 块为空的 WAV，同样保留原样。
 
-子目录 WAV（待决）：现有 HQ 转换只处理作品目录顶层的 WAV，子目录（如 `keysounds/`）中的 WAV 从未被转换。涉及 4 个作品：No.19（1263 个 pcm16）、No.50（1349 个 pcm16）、No.136（1791 个 pcm16）、No.190（636 个 pcm16 与 2 个 pcm24），共 5041 个文件约 798MB，其中约 4938 个被谱面引用。这些是可转换的正常整数 WAV，是否递归转换并重打受影响归档（001-053、110-163、164-196）待定。
+子目录 WAV（已处理）：原 HQ 转换只处理作品目录顶层的 WAV，子目录（如 `keysounds/`）中的 WAV 从未被转换。已扩展为递归转换，并对 No.19（1263 个）、No.50（1349 个）、No.136（1791 个）、No.190（638 个）重新转换后重打归档；当前仅剩上述浮点与损坏 WAV。
+
+其余警告为“谱面文件较多”类抽查提示，共 115 个作品带警告。
