@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import csv
+import difflib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -52,6 +53,10 @@ AUDIO_TOKENS: list[tuple[str, int]] = [("wav", 3), ("flac", 3), ("ogg", 2), ("op
 VIDEO_TOKENS: list[tuple[str, int]] = [("mp4", 3), ("avi", 2), ("wmv", 2), ("mpg", 1), ("mpeg", 1)]
 
 LOW_SIZE_KB = 100.0
+# 归一化标签相似度低于该值的候选不视作镜像
+MIRROR_LABEL_SIMILARITY = 0.5
+# 判定并列至少需要两个候选
+TIE_MIN_COUNT = 2
 
 
 def _has_token(text: str, token: str) -> bool:
@@ -116,14 +121,12 @@ def label_key(label: str) -> str:
 
 def mirror_like(candidates: list[Candidate]) -> bool:
     """候选是否只是同一内容的多主机镜像：归一化标签彼此高度相似。"""
-    import difflib
-
     keys = [label_key(candidate.label) for candidate in candidates]
     for index, first in enumerate(keys):
         for second in keys[index + 1 :]:
             if first == second:
                 continue
-            if difflib.SequenceMatcher(None, first, second).ratio() < 0.5:
+            if difflib.SequenceMatcher(None, first, second).ratio() < MIRROR_LABEL_SIMILARITY:
                 return False
     return True
 
@@ -295,7 +298,7 @@ def select_work(work: Work, list_folder: Callable[[str], list[tuple[str, str]]] 
                 ("音频", with_audio, lambda c: _role_key(c, "audio")),
                 ("视频", with_video, lambda c: _role_key(c, "video")),
             ):
-                if len(pool) < 2:
+                if len(pool) < TIE_MIN_COUNT:
                     continue
                 ranked = sorted(pool, key=key, reverse=True)
                 top = key(ranked[0])
@@ -316,20 +319,19 @@ def select_work(work: Work, list_folder: Callable[[str], list[tuple[str, str]]] 
         picked_urls = {c.url for c in picks}
         fallbacks = [c for c in active + mirrors if c.url not in picked_urls]
         fallbacks.sort(key=lambda c: (c.hq - c.lq, -c.rank), reverse=True)
+    elif len(active) == 1:
+        picks = active[:]
+        fallbacks = mirrors
+    elif mirror_like(candidates):
+        ranked = sorted(active, key=lambda c: c.rank)
+        picks = [ranked[0]]
+        picked_urls = {c.url for c in picks}
+        fallbacks = [c for c in active + mirrors if c.url not in picked_urls]
+        fallbacks.sort(key=lambda c: c.rank)
     else:
-        if len(active) == 1:
-            picks = active[:]
-            fallbacks = mirrors
-        elif mirror_like(candidates):
-            ranked = sorted(active, key=lambda c: c.rank)
-            picks = [ranked[0]]
-            picked_urls = {c.url for c in picks}
-            fallbacks = [c for c in active + mirrors if c.url not in picked_urls]
-            fallbacks.sort(key=lambda c: c.rank)
-        else:
-            picks = []
-            fallbacks = active + mirrors
-            reasons.append("多个候选且无法识别内容或质量，无法确定主包")
+        picks = []
+        fallbacks = active + mirrors
+        reasons.append("多个候选且无法识别内容或质量，无法确定主包")
 
     return Selection(work=work, picks=picks, fallbacks=fallbacks, reasons=reasons, notes=notes)
 
@@ -381,7 +383,7 @@ def apply_overrides(table: SelectionTable, overrides: dict[str, object]) -> Sele
         picked_urls = {c.url for c in picks}
         item.fallbacks = [c for c in item.fallbacks if c.url not in picked_urls]
         item.reasons = []
-        item.notes = item.notes + ["人工覆写" + (f"：{reason}" if reason else "")]
+        item.notes = [*item.notes, "人工覆写" + (f"：{reason}" if reason else "")]
     return table
 
 
@@ -437,8 +439,7 @@ def write_ambiguous_md(table: SelectionTable, path: Path) -> None:
             lines.append(f"- 备注：{'；'.join(item.notes)}")
         lines.append(f"- 当前自动选择：{'; '.join(c.key() for c in item.picks) or '（无）'}")
         lines.append("- 候选：")
-        for candidate in parse_candidates(work):
-            lines.append(f"  - {candidate.key()}")
+        lines.extend(f"  - {candidate.key()}" for candidate in parse_candidates(work))
         lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

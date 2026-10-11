@@ -18,9 +18,11 @@ import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import urlencode
 
+import gdown
 import requests
 
 from .paths import Paths
@@ -31,6 +33,11 @@ from .verify import find_work_dir
 LOGGER = logging.getLogger("bofgen.download")
 
 BROWSER_KINDS = {"onedrive", "mega", "baidu", "lanzou"}
+
+# 文件名 slug 的最小可读长度，过短时回退到 URL 文件名或 pack 序号
+MIN_SLUG_LENGTH = 3
+# 报告首部行数：标题与空行
+REPORT_HEADER_LINES = 2
 AUTO_KINDS = {"gdrive_file", "dropbox_file", "dropbox_folder", "mediafire", "direct"}
 
 HEADERS = {
@@ -101,7 +108,7 @@ def slugify(text: str, fallback: str = "pack") -> str:
 
 
 def _slug_from_url(url: str) -> str:
-    base = url.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+    base = url.split("?", maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1]
     if base in ("", "view", "file", "uc", "folders"):
         return ""
     return slugify(base)
@@ -137,7 +144,7 @@ def _sniff_extension(path: Path) -> str | None:
 
 def _dest_base(paths: Paths, work: Work, candidate: Candidate, index: int) -> Path:
     slug = slugify(candidate.label) if candidate.label.strip() else ""
-    if len(slug) < 3 or slug == "pack":
+    if len(slug) < MIN_SLUG_LENGTH or slug == "pack":
         slug = _slug_from_url(candidate.url) or slug or f"pack{index}"
     return paths.raw_dir / f"{work.no} {slug}"
 
@@ -190,16 +197,16 @@ def _extract_gdrive_confirm(html: str) -> str | None:
 
 
 def _download_gdrive(candidate: Candidate, tmp_path: Path) -> None:
-    import gdown
-
     result = gdown.download(candidate.url, output=str(tmp_path), quiet=True, resume=True)
     if result is None or not tmp_path.is_file():
-        raise RuntimeError("gdown 未产出文件")
+        msg = "gdown 未产出文件"
+        raise RuntimeError(msg)
     if _is_html(tmp_path):
         html = tmp_path.read_text(encoding="utf-8", errors="ignore")
         confirm = _extract_gdrive_confirm(html) or _extract_gdrive_form(html)
         if confirm is None:
-            raise RuntimeError("GDrive 返回 HTML 页面且未找到确认链接")
+            msg = "GDrive 返回 HTML 页面且未找到确认链接"
+            raise RuntimeError(msg)
         LOGGER.info("GDrive 病毒扫描确认页，改用确认链接下载")
         tmp_path.unlink()
         _download_url(confirm, tmp_path)
@@ -217,7 +224,8 @@ def _mediafire_direct_url(candidate: Candidate) -> str:
     response.raise_for_status()
     match = MEDIAFIRE_DIRECT_RE.search(response.text)
     if not match:
-        raise RuntimeError("未能从 MediaFire 页面解析出直链")
+        msg = "未能从 MediaFire 页面解析出直链"
+        raise RuntimeError(msg)
     return match.group(0)
 
 
@@ -239,10 +247,10 @@ def _download_url(url: str, tmp_path: Path) -> None:
     if existing > 0:
         headers["Range"] = f"bytes={existing}-"
     with _session().get(url, stream=True, timeout=(15, 600), headers=headers) as response:
-        if response.status_code == 416 and existing > 0:
+        if response.status_code == HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE and existing > 0:
             return  # 服务器认为已完整
         response.raise_for_status()
-        resumed = response.status_code == 206 and existing > 0
+        resumed = response.status_code == HTTPStatus.PARTIAL_CONTENT and existing > 0
         mode = "ab" if resumed else "wb"
         written = existing if resumed else 0
         if resumed:
@@ -258,7 +266,8 @@ def _download_url(url: str, tmp_path: Path) -> None:
                 handle.write(chunk)
                 written += len(chunk)
         if expected_total is not None and written != expected_total:
-            raise RuntimeError(f"下载不完整：{written}/{expected_total} 字节")
+            msg = f"下载不完整：{written}/{expected_total} 字节"
+            raise RuntimeError(msg)
 
 
 def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: int, retries: int = 3) -> DownloadOutcome:
@@ -286,21 +295,29 @@ def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: in
                     _download_url(candidate.url, tmp_path)
             else:
                 _download_http(candidate, tmp_path)
-            if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
-                raise RuntimeError("产出文件为空")
-            if _is_html(tmp_path):
-                raise RuntimeError("产出文件是 HTML 页面（下载被拦截或配额受限）")
+            _check_download_output(tmp_path)
             outcome.path = _finalize(paths, work, candidate, index, tmp_path)
             outcome.size = outcome.path.stat().st_size
-            LOGGER.info("No.%s 下载完成：%s（%.1f MB）", work.no, outcome.path.name, outcome.size / 1048576)
-            return outcome
         except Exception as exc:  # noqa: BLE001 - 统一重试后记录
             last_error = f"{type(exc).__name__}: {exc}"
             LOGGER.warning("No.%s 下载失败（第 %s 次）：%s（%s）", work.no, attempt, candidate.url, last_error)
             if tmp_path.exists() and not isinstance(exc, retryable):
                 tmp_path.unlink()
+        else:
+            LOGGER.info("No.%s 下载完成：%s（%.1f MB）", work.no, outcome.path.name, outcome.size / 1048576)
+            return outcome
     outcome.error = last_error
     return outcome
+
+
+def _check_download_output(tmp_path: Path) -> None:
+    """校验下载产物非空且不是被拦截的 HTML 页面。"""
+    if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+        msg = "产出文件为空"
+        raise RuntimeError(msg)
+    if _is_html(tmp_path):
+        msg = "产出文件是 HTML 页面（下载被拦截或配额受限）"
+        raise RuntimeError(msg)
 
 
 def load_state(paths: Paths) -> dict[str, object]:
@@ -418,21 +435,20 @@ def write_reports(paths: Paths, results: dict[int, WorkDownload], snapshot: Snap
         title = work.title if work else ""
         if record.browser_urls:
             manual_lines.append(f"## No.{no} {title}")
-            for url in record.browser_urls:
-                manual_lines.append(f"- {url}")
+            manual_lines.extend(f"- {url}" for url in record.browser_urls)
             manual_lines.append("")
-        for outcome in record.outcomes:
-            if outcome.substituted_for:
-                failed_lines.append(
-                    f"- No.{no} {title}：首选链接失败，已用备用 {outcome.path.name if outcome.path else ''}"
-                )
+        failed_lines.extend(
+            f"- No.{no} {title}：首选链接失败，已用备用 {outcome.path.name if outcome.path else ''}"
+            for outcome in record.outcomes
+            if outcome.substituted_for
+        )
         if record.errors:
             failed_lines.append(f"## No.{no} {title}")
             failed_lines.extend(f"- {error}" for error in record.errors)
             failed_lines.append("")
-    if len(failed_lines) == 2:
+    if len(failed_lines) == REPORT_HEADER_LINES:
         failed_lines.append("无。")
-    if len(manual_lines) == 2:
+    if len(manual_lines) == REPORT_HEADER_LINES:
         manual_lines.append("无。")
     paths.failed_md.write_text("\n".join(failed_lines) + "\n", encoding="utf-8")
     (paths.staging / "manual.md").write_text("\n".join(manual_lines) + "\n", encoding="utf-8")

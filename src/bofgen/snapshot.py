@@ -75,20 +75,19 @@ class Snapshot:
 def load_snapshot(path: Path, date: str | None = None) -> Snapshot:
     with path.open("rb") as handle:
         data = tomllib.load(handle)
-    works: list[Work] = []
-    for entry in data.get("entries", []):
-        works.append(
-            Work(
-                no=int(entry["no"]),
-                title=entry.get("title", ""),
-                artist=entry.get("name", ""),
-                team=entry.get("team", ""),
-                size_text=entry.get("size", ""),
-                update=entry.get("update", ""),
-                regist=entry.get("regist", ""),
-                addr=list(entry.get("addr", [])),
-            )
+    works: list[Work] = [
+        Work(
+            no=int(entry["no"]),
+            title=entry.get("title", ""),
+            artist=entry.get("name", ""),
+            team=entry.get("team", ""),
+            size_text=entry.get("size", ""),
+            update=entry.get("update", ""),
+            regist=entry.get("regist", ""),
+            addr=list(entry.get("addr", [])),
         )
+        for entry in data.get("entries", [])
+    ]
     works.sort(key=lambda work: work.no)
     return Snapshot(date=date or date_cls.today().strftime("%Y%m%d"), source_path=path, works=works)
 

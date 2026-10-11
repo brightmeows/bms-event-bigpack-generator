@@ -13,6 +13,12 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fs.move import move_elements_across_dir
+from fs.rawpack import move_out_files_in_folder_in_cache_dir, unzip_file_to_cache_dir
+from media.audio import AUDIO_PRESET_FLAC, transfer_audio_by_format_in_dir
+from options.bms_folder import append_name_by_bms
+from options.bms_folder_bigpack import REMOVE_MEDIA_RULE_ORAJA, remove_unneed_media_files
+
 from .paths import Paths
 from .snapshot import Snapshot, Work
 from .verify import WorkCheck, find_raw_files, find_work_dir, verify_work
@@ -36,35 +42,12 @@ class ProcessResult:
         return self.status in {"processed", "skipped"}
 
 
-def _import_scripts(paths: Paths) -> dict[str, object]:
-    from .bootstrap import ensure_scripts_importable
-
-    ensure_scripts_importable(paths.scripts_dir)
-    from fs.move import move_elements_across_dir
-    from fs.rawpack import move_out_files_in_folder_in_cache_dir, unzip_file_to_cache_dir
-    from media.audio import AUDIO_PRESET_FLAC, transfer_audio_by_format_in_dir
-    from options.bms_folder import append_name_by_bms
-    from options.bms_folder_bigpack import REMOVE_MEDIA_RULE_ORAJA, remove_unneed_media_files
-
-    return {
-        "move_elements_across_dir": move_elements_across_dir,
-        "move_out_files_in_folder_in_cache_dir": move_out_files_in_folder_in_cache_dir,
-        "unzip_file_to_cache_dir": unzip_file_to_cache_dir,
-        "transfer_audio": transfer_audio_by_format_in_dir,
-        "AUDIO_PRESET_FLAC": AUDIO_PRESET_FLAC,
-        "append_name_by_bms": append_name_by_bms,
-        "remove_unneed_media_files": remove_unneed_media_files,
-        "REMOVE_MEDIA_RULE_ORAJA": REMOVE_MEDIA_RULE_ORAJA,
-    }
-
-
-def _extract_nested(unzip: object, flatten: object, cache_dir: Path, max_rounds: int = 3) -> None:
+def _extract_nested(cache_dir: Path, max_rounds: int = 3) -> None:
     """展开文件夹压缩包里嵌套的作品压缩包（如 Dropbox 文件夹整包下载）。
 
     仅当目录里除压缩包外没有其它文件、也没有谱面文件时才继续展开，
     避免把作品自带的可选附件包也解开。
     """
-    assert callable(unzip) and callable(flatten)
     for _ in range(max_rounds):
         entries = list(cache_dir.iterdir())
         archives = [path for path in entries if path.is_file() and path.suffix.lower() in ARCHIVE_SUFFIXES]
@@ -75,33 +58,26 @@ def _extract_nested(unzip: object, flatten: object, cache_dir: Path, max_rounds:
         if has_chart or has_other:
             return
         for archive in archives:
-            unzip(archive, cache_dir)
+            unzip_file_to_cache_dir(archive, cache_dir)
         for archive in archives:
             if archive.exists():
                 archive.unlink()
-        flatten(cache_dir)
+        move_out_files_in_folder_in_cache_dir(cache_dir)
 
 
-def _unpack_raws(
-    paths: Paths, work: Work, raws: list[Path], scripts: dict[str, object], target: Path | None = None
-) -> Path:
+def _unpack_raws(paths: Paths, work: Work, raws: list[Path], target: Path | None = None) -> Path:
     cache_dir = paths.cache_dir / f"work-{work.no}"
     if cache_dir.exists():
         shutil.rmtree(cache_dir)
     cache_dir.mkdir(parents=True)
-    unzip = scripts["unzip_file_to_cache_dir"]
-    flatten = scripts["move_out_files_in_folder_in_cache_dir"]
-    assert callable(unzip) and callable(flatten)
     for raw in raws:
-        unzip(raw, cache_dir)
-        flatten(cache_dir)
-        _extract_nested(unzip, flatten, cache_dir)
+        unzip_file_to_cache_dir(raw, cache_dir)
+        move_out_files_in_folder_in_cache_dir(cache_dir)
+        _extract_nested(cache_dir)
     if target is None:
         target = paths.event_dir / str(work.no)
     target.mkdir(parents=True, exist_ok=True)
-    move = scripts["move_elements_across_dir"]
-    assert callable(move)
-    move(cache_dir, target)
+    move_elements_across_dir(cache_dir, target)
     if cache_dir.exists() and not any(cache_dir.iterdir()):
         cache_dir.rmdir()
     return target
@@ -109,22 +85,21 @@ def _unpack_raws(
 
 def _walk_dirs(root: Path) -> list[Path]:
     dirs = [root]
-    for child in sorted(root.rglob("*")):
-        if child.is_dir():
-            dirs.append(child)
+    dirs.extend(child for child in sorted(root.rglob("*")) if child.is_dir())
     return dirs
 
 
-def _transfer_audio_recursive(transfer: object, preset: object, work_dir: Path) -> None:
+def _transfer_audio_recursive(work_dir: Path) -> None:
     """递归转换作品目录（含子目录）中的所有 WAV。"""
-    assert callable(transfer)
     for dir_path in _walk_dirs(work_dir):
         has_wav = any(path.is_file() and path.suffix.lower() == ".wav" for path in dir_path.iterdir())
         if has_wav:
-            transfer(dir_path, ["wav"], [preset], remove_origin_file_when_success=True)
+            transfer_audio_by_format_in_dir(
+                dir_path, ["wav"], [AUDIO_PRESET_FLAC], remove_origin_file_when_success=True
+            )
 
 
-def process_work(paths: Paths, work: Work, scripts: dict[str, object], force_reconvert: bool = False) -> ProcessResult:
+def process_work(paths: Paths, work: Work, force_reconvert: bool = False) -> ProcessResult:
     result = ProcessResult(no=work.no, status="pending")
     raws = find_raw_files(paths.raw_dir, work.no) + find_raw_files(paths.manual_dir, work.no)
     existing = find_work_dir(paths.event_dir, work.no)
@@ -149,24 +124,17 @@ def process_work(paths: Paths, work: Work, scripts: dict[str, object], force_rec
             result.dir_name = existing.name
             result.errors.extend(check.errors)
             return result
-    if not raws:
-        if existing is None or not any(existing.iterdir()):
-            return result  # pending：尚未下载
+    if not raws and (existing is None or not any(existing.iterdir())):
+        return result  # pending：尚未下载
     try:
         if raws:
             target = existing if existing is not None and not existing.name.strip().isdigit() else None
-            _unpack_raws(paths, work, raws, scripts, target=target)
-        append_name_by_bms = scripts["append_name_by_bms"]
-        assert callable(append_name_by_bms)
+            _unpack_raws(paths, work, raws, target=target)
         append_name_by_bms(paths.event_dir)
-        work_dir = find_work_dir(paths.event_dir, work.no)
-        if work_dir is None:
-            raise RuntimeError("解压与命名后仍未找到作品目录")
-        transfer = scripts["transfer_audio"]
-        preset = scripts["AUDIO_PRESET_FLAC"]
-        _transfer_audio_recursive(transfer, preset, work_dir)
+        work_dir = _require_work_dir(paths, work.no)
+        _transfer_audio_recursive(work_dir)
         result.status = "processed"
-    except Exception as exc:  # noqa: BLE001 - 逐作品隔离
+    except Exception as exc:  # noqa: BLE001 - 逐作品隔离，失败不阻塞其余作品
         result.status = "failed"
         result.errors.append(f"{type(exc).__name__}: {exc}")
         return result
@@ -182,15 +150,23 @@ def process_work(paths: Paths, work: Work, scripts: dict[str, object], force_rec
     return result
 
 
+def _require_work_dir(paths: Paths, no: int) -> Path:
+    work_dir = find_work_dir(paths.event_dir, no)
+    if work_dir is None:
+        msg = "解压与命名后仍未找到作品目录"
+        raise RuntimeError(msg)
+    return work_dir
+
+
 def _cleanup_raws(paths: Paths, no: int, raws: list[Path]) -> None:
     for raw in raws:
         try:
             raw.unlink()
         except OSError as exc:
             LOGGER.warning("No.%s 删除原始包失败：%s（%s）", no, raw, exc)
-    for state_dir in (paths.cache_dir / f"work-{no}",):
-        if state_dir.exists():
-            shutil.rmtree(state_dir, ignore_errors=True)
+    state_dir = paths.cache_dir / f"work-{no}"
+    if state_dir.exists():
+        shutil.rmtree(state_dir, ignore_errors=True)
 
 
 def process_all(
@@ -200,7 +176,6 @@ def process_all(
     prior_state: dict[str, object] | None = None,
     force_reconvert: bool = False,
 ) -> dict[int, ProcessResult]:
-    scripts = _import_scripts(paths)
     results: dict[int, ProcessResult] = {}
     prior = prior_state or {}
     for work in snapshot.revealed:
@@ -218,18 +193,15 @@ def process_all(
                 warnings=list(previous.get("warnings", [])),
             )
             continue
-        result = process_work(paths, work, scripts, force_reconvert=force_reconvert)
+        result = process_work(paths, work, force_reconvert=force_reconvert)
         results[work.no] = result
         if result.status == "processed":
             LOGGER.info("No.%s 处理完成：%s", work.no, result.dir_name or work.title)
         elif result.status == "failed":
             LOGGER.warning("No.%s 处理失败：%s", work.no, "；".join(result.errors))
     if remove_media:
-        remove = scripts["remove_unneed_media_files"]
-        rule = scripts["REMOVE_MEDIA_RULE_ORAJA"]
-        assert callable(remove)
         LOGGER.info("清理冗余媒体文件")
-        remove(paths.event_dir, rule=rule)
+        remove_unneed_media_files(paths.event_dir, rule=REMOVE_MEDIA_RULE_ORAJA)
     return results
 
 
@@ -238,6 +210,7 @@ def save_process_state(paths: Paths, results: dict[int, ProcessResult]) -> None:
     works = state.get("works")
     if not isinstance(works, dict):
         works = {}
+
     for no, result in results.items():
         works[str(no)] = {
             "status": result.status,

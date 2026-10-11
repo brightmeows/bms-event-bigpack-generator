@@ -131,7 +131,8 @@ def verify_archive(archive: Path, group: list[WorkEntry]) -> None:
     expected = {entry.dir_name for entry in group}
     missing = expected - tops
     if missing:
-        raise RuntimeError(f"归档顶层目录缺失：{sorted(missing)}")
+        msg = f"归档顶层目录缺失：{sorted(missing)}"
+        raise RuntimeError(msg)
 
 
 def sha256_file(path: Path) -> str:
@@ -171,9 +172,7 @@ def write_manifest(paths: Paths, groups: list[list[WorkEntry]], archives: list[P
 
 def write_sha256sums(paths: Paths, archives: list[Path]) -> None:
     sums = paths.packages_dir / "SHA256SUMS"
-    lines = []
-    for archive in archived_sorted(archives):
-        lines.append(f"{sha256_file(archive)}  {archive.name}")
+    lines = [f"{sha256_file(archive)}  {archive.name}" for archive in archived_sorted(archives)]
     sums.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     LOGGER.info("SHA-256：%s", sums)
 

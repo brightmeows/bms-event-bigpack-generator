@@ -5,7 +5,9 @@
 - 暂存：`~/BMSCharts/Cache/BOF22Packs/`
 - 作品目录：`~/BMSCharts/Events/BOF22/`
 - 大包输出：`~/BMSCharts/Events/BOF22-Packages/`
-- 复用脚本：`~/Codes/bms-resource-scripts/`
+
+`bms-resource-scripts` 作为项目依赖安装（本地为可编辑的 path 依赖），
+不再通过路径注入加载。
 """
 
 from __future__ import annotations
@@ -22,7 +24,6 @@ class Paths:
     staging: Path
     event_dir: Path
     packages_dir: Path
-    scripts_dir: Path
 
     @property
     def raw_dir(self) -> Path:
@@ -104,12 +105,10 @@ def resolve_paths(event: str = "BOF22", snapshot_id: str = "152") -> Paths:
     staging = Path(os.environ.get("BOFGEN_STAGING", home / "BMSCharts" / "Cache" / "BOF22Packs"))
     event_dir = Path(os.environ.get("BOFGEN_EVENT_DIR", home / "BMSCharts" / "Events" / event))
     packages_dir = Path(os.environ.get("BOFGEN_PACKAGES_DIR", home / "BMSCharts" / "Events" / f"{event}-Packages"))
-    scripts_dir = Path(os.environ.get("BMS_RESOURCE_SCRIPTS", home / "Codes" / "bms-resource-scripts"))
     return Paths(
         event=event,
         snapshot_id=snapshot_id,
         staging=staging,
         event_dir=event_dir,
         packages_dir=packages_dir,
-        scripts_dir=scripts_dir,
     )

@@ -4,9 +4,8 @@ version = "0.1.0"
 description = "BMS 活动大包生成器：快照冻结、取件决策、下载、HQ 化、4GiB 切分与校验"
 requires-python = ">=3.12"
 dependencies = [
+    "bms-resource-scripts",
     "gdown>=6.4.0",
-    "py7zr>=1.0.0",
-    "rarfile>=4.2",
     "requests>=2.32.0",
 ]
 
@@ -23,12 +22,8 @@ packages = ["src/bofgen"]
 [tool.uv]
 package = true
 
-[dependency-groups]
-dev = [
-    "ruff>=0.14.0",
-    "mypy>=1.8.0",
-    "types-requests>=2.32.0",
-]
+[tool.uv.sources]
+bms-resource-scripts = { path = "../bms-resource-scripts", editable = true }
 
 [tool.ruff]
 target-version = "py312"
@@ -37,39 +32,68 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = [
-    "E",  # pycodestyle errors
-    "W",  # pycodestyle warnings
-    "F",  # pyflakes
-    "I",  # isort
-    "B",  # flake8-bugbear
-    "C4", # flake8-comprehensions
-    "UP", # pyupgrade
+    "A",    # flake8-builtins
+    "ANN",  # flake8-annotations
+    "B",    # flake8-bugbear
+    "BLE",  # flake8-blind-except
+    "C4",   # flake8-comprehensions
+    "E",    # pycodestyle errors
+    "EM",   # flake8-errmsg
+    "F",    # pyflakes
+    "FA",   # flake8-future-annotations
+    "FLY",  # flynt
+    "FURB", # refurb
+    "G",    # flake8-logging-format
+    "I",    # isort
+    "ISC",  # flake8-implicit-str-concat
+    "LOG",  # flake8-logging
+    "N",    # pep8-naming
+    "PERF", # perflint
+    "PIE",  # flake8-pie
+    "PL",   # pylint
+    "PTH",  # flake8-use-pathlib
+    "RET",  # flake8-return
+    "RUF",  # ruff
+    "SIM",  # flake8-simplify
+    "SLF",  # flake8-self
+    "T10",  # flake8-debugger
+    "TID",  # flake8-tidy-imports
+    "TRY",  # tryceratops
+    "UP",   # pyupgrade
+    "W",    # pycodestyle warnings
 ]
 ignore = [
-    "E203", # space before : (needed for how black formats slicing)
+    "E203",    # space before :（ruff format 的切片风格）
+    # 中文文本中的全角标点会被判为“模棱两可的 Unicode 字符”，仓库文档与提示
+    # 大量使用中文标点，这三条规则不适用。
+    "RUF001",
+    "RUF002",
+    "RUF003",
 ]
+
+# 豁免逐文件登记：CLI 子命令与打包流程的分支/语句数较多，拆分风险大于收益。
+# 新增豁免必须在本表登记并写明理由。
+[tool.ruff.lint.per-file-ignores]
+"src/bofgen/cli.py" = ["PLR0912", "PLR0915"]
+"src/bofgen/download.py" = ["PLR0913", "PLR0915", "PLR0917"]
+"src/bofgen/pack.py" = ["PLR0912", "PLR0913", "PLR0917"]
+"src/bofgen/select.py" = ["PLR0912", "PLR0915"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["bofgen"]
 
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
 skip-magic-trailing-comma = false
 line-ending = "auto"
+docstring-code-format = true
 
-[tool.mypy]
-python_version = "3.12"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-disallow_untyped_decorators = true
-no_implicit_optional = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-warn_no_return = true
-warn_unreachable = true
-strict_equality = true
+[tool.ty.environment]
+python-version = "3.12"
 
-[[tool.mypy.overrides]]
-module = ["bms.*", "fs.*", "media.*", "options.*", "gdown.*"]
-ignore_missing_imports = true
+[dependency-groups]
+dev = [
+    "ruff>=0.17.0",
+    "ty>=0.0.86",
+]

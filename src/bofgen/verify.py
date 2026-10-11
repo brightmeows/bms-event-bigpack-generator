@@ -3,21 +3,30 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .bootstrap import ensure_scripts_importable
+from bms import CHART_FILE_EXTS, MEDIA_FILE_EXTS, get_dir_bms_info
+
 from .paths import Paths
 
 NAMED_DIR_RE = re.compile(r"^\d+\. .+ \[.+\]$")
 
-
-def _load_constants(paths: Paths) -> tuple[tuple[str, ...], tuple[str, ...], Callable[[Path], object]]:
-    ensure_scripts_importable(paths.scripts_dir)
-    from bms import CHART_FILE_EXTS, MEDIA_FILE_EXTS, get_dir_bms_info
-
-    return CHART_FILE_EXTS, MEDIA_FILE_EXTS, get_dir_bms_info
+# WAV 头解析常量
+RIFF_HEADER_SIZE = 12
+RIFF_CHUNK_HEADER_SIZE = 8
+WAV_FMT_MIN_SIZE = 16
+MAX_RIFF_CHUNKS = 64
+WAV_FORMAT_PCM = 1
+WAV_FORMAT_FLOAT = 3
+WAV_FORMAT_EXTENSIBLE = 0xFFFE
+WAV_FORMAT_NAMES = {
+    WAV_FORMAT_PCM: "pcm",
+    WAV_FORMAT_FLOAT: "float",
+    WAV_FORMAT_EXTENSIBLE: "extensible",
+}
+# 谱面文件数超过该值时提示抽查
+CHART_FILE_WARN_COUNT = 4
 
 
 @dataclass
@@ -47,40 +56,40 @@ def find_raw_files(raw_dir: Path, no: int) -> list[Path]:
     return sorted(path for path in raw_dir.glob(f"{no} *") if path.is_file())
 
 
+def _parse_wav_fmt(path: Path) -> tuple[int | None, int]:
+    """解析 RIFF 头，返回 (format tag, 位宽)；结构异常时返回 (None, 0)。"""
+    with path.open("rb") as handle:
+        header = handle.read(RIFF_HEADER_SIZE)
+        if len(header) < RIFF_HEADER_SIZE or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+            return None, 0
+        for _ in range(MAX_RIFF_CHUNKS):
+            chunk_header = handle.read(RIFF_CHUNK_HEADER_SIZE)
+            if len(chunk_header) < RIFF_CHUNK_HEADER_SIZE:
+                return None, 0
+            chunk_id = chunk_header[:4]
+            chunk_size = int.from_bytes(chunk_header[4:8], "little")
+            if chunk_id == b"fmt ":
+                fmt = handle.read(min(chunk_size, WAV_FMT_MIN_SIZE))
+                if len(fmt) < WAV_FMT_MIN_SIZE:
+                    return None, 0
+                return int.from_bytes(fmt[0:2], "little"), int.from_bytes(fmt[14:16], "little")
+            handle.seek(chunk_size + (chunk_size % 2), 1)
+    return None, 0
+
+
 def _wav_format(path: Path) -> str:
-    """识别 WAV 编码：float（flac 不支持）、pcm 或其它。遍历 RIFF chunk。"""
+    """识别 WAV 编码：float（flac 不支持）、pcm 或其它。"""
     try:
-        with path.open("rb") as handle:
-            header = handle.read(12)
-            if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
-                return "unknown"
-            for _ in range(64):
-                chunk_header = handle.read(8)
-                if len(chunk_header) < 8:
-                    return "unknown"
-                chunk_id = chunk_header[:4]
-                chunk_size = int.from_bytes(chunk_header[4:8], "little")
-                if chunk_id == b"fmt ":
-                    fmt = handle.read(min(chunk_size, 16))
-                    if len(fmt) < 16:
-                        return "unknown"
-                    fmt_tag = int.from_bytes(fmt[0:2], "little")
-                    bits = int.from_bytes(fmt[14:16], "little")
-                    if fmt_tag == 3:
-                        return f"float{bits}"
-                    if fmt_tag == 1:
-                        return f"pcm{bits}"
-                    if fmt_tag == 0xFFFE:
-                        return f"extensible{bits}"
-                    return f"tag{fmt_tag}"
-                handle.seek(chunk_size + (chunk_size % 2), 1)
+        fmt_tag, bits = _parse_wav_fmt(path)
     except OSError:
         return "unreadable"
-    return "unknown"
+    if fmt_tag is None:
+        return "unknown"
+    name = WAV_FORMAT_NAMES.get(fmt_tag)
+    return f"{name}{bits}" if name else f"tag{fmt_tag}"
 
 
 def verify_work(paths: Paths, no: int) -> WorkCheck:
-    chart_exts, media_exts, get_dir_bms_info = _load_constants(paths)
     check = WorkCheck(no=no)
     dir_path = find_work_dir(paths.event_dir, no)
     if dir_path is None:
@@ -90,14 +99,14 @@ def verify_work(paths: Paths, no: int) -> WorkCheck:
     if not NAMED_DIR_RE.match(dir_path.name):
         check.errors.append(f"目录命名不符合 <no>. <title> [<artist>]：{dir_path.name}")
     files = [path for path in dir_path.rglob("*") if path.is_file()]
-    chart_files = [path for path in files if path.name.lower().endswith(chart_exts)]
+    chart_files = [path for path in files if path.name.lower().endswith(CHART_FILE_EXTS)]
     if not chart_files:
         check.errors.append("没有 BMS/BMSON 谱面文件")
     info = get_dir_bms_info(dir_path)
     if info is None:
         check.errors.append("BMS/BMSON 文件无法解析")
     for path in files:
-        if path.stat().st_size == 0 and path.name.lower().endswith(media_exts):
+        if path.stat().st_size == 0 and path.name.lower().endswith(MEDIA_FILE_EXTS):
             check.warnings.append(f"0 字节媒体文件：{path.name}")
         if path.suffix.lower() == ".wav":
             wav_format = _wav_format(path)
@@ -105,6 +114,6 @@ def verify_work(paths: Paths, no: int) -> WorkCheck:
                 check.warnings.append(f"保留浮点 WAV（flac 编码器不支持）：{path.name}")
             else:
                 check.warnings.append(f"未转换的 WAV（{wav_format}）：{path.name}")
-    if len(chart_files) > 4:
+    if len(chart_files) > CHART_FILE_WARN_COUNT:
         check.warnings.append(f"谱面文件较多（{len(chart_files)} 个），请抽查")
     return check

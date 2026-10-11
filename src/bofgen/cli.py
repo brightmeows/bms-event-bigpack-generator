@@ -35,6 +35,9 @@ from .verify import find_raw_files, find_work_dir
 
 LOGGER = logging.getLogger("bofgen")
 
+# status 输出中最多列出的待下载编号个数
+STATUS_SAMPLE_LIMIT = 40
+
 
 def _setup_logging(verbose: bool) -> None:
     logging.basicConfig(
@@ -183,9 +186,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     pending_download: list[int] = []
     downloaded: list[int] = []
     for work in snapshot.revealed:
-        if find_raw_files(paths.raw_dir, work.no) or find_raw_files(paths.manual_dir, work.no):
-            downloaded.append(work.no)
-        elif find_work_dir(paths.event_dir, work.no) is not None:
+        if (
+            find_raw_files(paths.raw_dir, work.no)
+            or find_raw_files(paths.manual_dir, work.no)
+            or find_work_dir(paths.event_dir, work.no) is not None
+        ):
             downloaded.append(work.no)
         else:
             pending_download.append(work.no)
@@ -210,7 +215,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     if pending_download:
         LOGGER.info(
             "待下载：%s",
-            ", ".join(str(no) for no in pending_download[:40]) + (" …" if len(pending_download) > 40 else ""),
+            ", ".join(str(no) for no in pending_download[:STATUS_SAMPLE_LIMIT])
+            + (" …" if len(pending_download) > STATUS_SAMPLE_LIMIT else ""),
         )
     if failed:
         LOGGER.info("处理失败：%s", ", ".join(str(no) for no in failed))
