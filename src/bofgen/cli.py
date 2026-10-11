@@ -236,6 +236,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
         limit=int(args.max_gib * GIB),
         dry_run=args.dry_run,
         reuse_archives=args.reuse_archives,
+        repack=args.repack,
     )
     if summary.get("archives"):
         archives = summary["archives"]
@@ -323,6 +324,13 @@ def build_parser() -> argparse.ArgumentParser:
     pack.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
     pack.add_argument("--dry-run", action="store_true", help="只计算切分，不创建归档")
     pack.add_argument("--reuse-archives", action="store_true", help="复用已有归档，只重建清单与哈希")
+    pack.add_argument(
+        "--repack",
+        action="append",
+        default=[],
+        metavar="归档名",
+        help="只重建列出的归档（逗号分隔或重复传入），其余沿用现有文件并重新核对",
+    )
     pack.set_defaults(func=cmd_pack)
 
     browser = sub.add_parser("browser", help="用 agent-browser 处理 OneDrive/MEGA/百度/蓝奏")

@@ -106,6 +106,8 @@ def archive_name(date: str, group: list[WorkEntry]) -> str:
 
 
 def create_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
+    # 7z a 对已有归档是更新语义，重建时会留下旧条目（如改名前的目录），先删除
+    archive.unlink(missing_ok=True)
     command = [
         "7z",
         "a",
@@ -127,11 +129,17 @@ def verify_archive(archive: Path, group: list[WorkEntry]) -> None:
     for line in result.stdout.splitlines():
         if line.startswith("Path = "):
             relative = line[len("Path = ") :]
+            if relative == str(archive):  # 归档自身也列在头部，跳过
+                continue
             tops.add(relative.split("/")[0])
     expected = {entry.dir_name for entry in group}
     missing = expected - tops
     if missing:
         msg = f"归档顶层目录缺失：{sorted(missing)}"
+        raise RuntimeError(msg)
+    unexpected = tops - expected
+    if unexpected:
+        msg = f"归档顶层目录多余：{sorted(unexpected)}"
         raise RuntimeError(msg)
 
 
@@ -181,6 +189,19 @@ def archived_sorted(archives: list[Path]) -> list[Path]:
     return sorted(archives, key=lambda path: path.name)
 
 
+def repack_targets(repack: list[str] | None, archives: list[Path]) -> set[str] | None:
+    """把 --repack 参数规范成归档名集合；未指定时返回 None。"""
+    if not repack:
+        return None
+    requested = [name.strip() for item in repack for name in item.split(",") if name.strip()]
+    known = {archive.name for archive in archives}
+    unknown = [name for name in requested if name not in known]
+    if unknown:
+        msg = f"未知归档名：{unknown}；本次切分的归档为 {sorted(known)}"
+        raise ValueError(msg)
+    return set(requested)
+
+
 def pack(
     paths: Paths,
     snapshot: Snapshot,
@@ -188,6 +209,7 @@ def pack(
     limit: int = DEFAULT_LIMIT,
     dry_run: bool = False,
     reuse_archives: bool = False,
+    repack: list[str] | None = None,
 ) -> dict[str, object]:
     entries, not_ready, checks = collect_works(paths, snapshot, table)
     failing = sorted(no for no, check in checks.items() if not check.ok and no not in not_ready)
@@ -210,18 +232,21 @@ def pack(
         return summary
     groups = split_works(entries, limit=limit)
     archives = [paths.packages_dir / archive_name(snapshot.date, group) for group in groups]
+    targets = repack_targets(repack, archives)
     LOGGER.info("切分结果：%s 个包（压缩前合计 %.2f GiB）", len(groups), total_bytes / GIB)
     for group, archive in zip(groups, archives, strict=True):
         size = sum(entry.size for entry in group)
         over = "（单作品超限）" if len(group) == 1 and size >= limit else ""
+        action = "重建" if targets is None or archive.name in targets else "沿用"
         LOGGER.info(
-            "  %s：No.%s-%s，%s 个作品，%.2f GiB%s",
+            "  %s：No.%s-%s，%s 个作品，%.2f GiB%s（%s）",
             archive.name,
             min(entry.work.no for entry in group),
             max(entry.work.no for entry in group),
             len(group),
             size / GIB,
             over,
+            action,
         )
     if dry_run:
         return summary
@@ -229,6 +254,11 @@ def pack(
     for archive, group in zip(archives, groups, strict=True):
         if reuse_archives and archive.is_file():
             LOGGER.info("复用现有归档：%s", archive.name)
+        elif targets is not None and archive.name not in targets:
+            if not archive.is_file():
+                msg = f"沿用归档不存在：{archive.name}"
+                raise FileNotFoundError(msg)
+            LOGGER.info("沿用现有归档：%s", archive.name)
         else:
             create_archive(paths, archive, group)
         verify_archive(archive, group)

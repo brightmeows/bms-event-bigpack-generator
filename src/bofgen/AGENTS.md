@@ -25,6 +25,6 @@
 ## 坑
 
 - 依赖 `bms-resource-scripts` 的顶层模块名（`bms`、`fs`、`media`、`options`）；上游改签名或改包名需同步本包与 `uv.lock`。
-- `process` 可重复执行：已有合法目录会跳过；`--reconvert` 用于对已处理作品重跑 HQ 转换（例如补齐子目录 WAV）。
-- `pack` 在存在未就绪或校验失败作品时拒绝出包，并写 `pack-blocked.json`；`--reuse-archives` 只重建清单与哈希。
+- `process` 可重复执行：已有合法目录会跳过；`--reconvert` 用于对已处理作品重跑 HQ 转换（例如补齐子目录 WAV）。状态里的目录名以磁盘实际名称为准，外部改名后重跑会自动同步。
+- `pack` 在存在未就绪或校验失败作品时拒绝出包，并写 `pack-blocked.json`；`--reuse-archives` 只重建清单与哈希；`--repack 归档名` 只重建列出的包（其余沿用现有文件并重新核对），重建前会先删除旧归档以免留下改名前的旧条目。
 - 下载临时文件在 `cache/dl/`，产物按魔数纠正扩展名后落 `raw/`；重跑靠已有文件跳过，不依赖列表顺序。
