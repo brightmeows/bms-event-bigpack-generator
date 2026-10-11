@@ -188,6 +188,7 @@ def pack(
     table: SelectionTable,
     limit: int = DEFAULT_LIMIT,
     dry_run: bool = False,
+    reuse_archives: bool = False,
 ) -> dict[str, object]:
     entries, not_ready, checks = collect_works(paths, snapshot, table)
     failing = sorted(no for no, check in checks.items() if not check.ok and no not in not_ready)
@@ -227,7 +228,10 @@ def pack(
         return summary
     paths.packages_dir.mkdir(parents=True, exist_ok=True)
     for archive, group in zip(archives, groups, strict=True):
-        create_archive(paths, archive, group)
+        if reuse_archives and archive.is_file():
+            LOGGER.info("复用现有归档：%s", archive.name)
+        else:
+            create_archive(paths, archive, group)
         verify_archive(archive, group)
     write_manifest(paths, groups, archives, snapshot.date)
     write_sha256sums(paths, archives)

@@ -1,0 +1,78 @@
+# bms-event-bigpack-generator
+
+BMS 活动大包生成器。以 manbow 活动数据为依据，自动完成：快照冻结、取件决策、原始包下载、解压与目录命名、HQ 化、按 4GiB 切分打包，以及清单与 SHA-256 校验。
+
+第一组 BOF22 大包的执行口径见 `docs/requirement.md` 与 `docs/requirement-append.md`。
+
+## 环境要求
+
+- Python 3.12 以上，使用 [uv](https://docs.astral.sh/uv/) 管理依赖
+- `7z`（打包）、`flac`（HQ 化）
+- 本机克隆的 [bms-resource-scripts](https://github.com/brightmeows/bms-resource-scripts)（复用解压、命名与 HQ 转换函数）
+- 可选：`agent-browser`（OneDrive、MEGA 等需要浏览器会话的来源）
+
+## 使用
+
+```bash
+uv sync
+
+# 1. 冻结快照（来源为 manbow-event-data 抓取到的 events/<id>.toml）
+uv run bofgen snapshot --source ~/Codes/manbow-event-data/events/152.toml \
+  --details ~/Codes/manbow-event-data/events/152.details.toml
+
+# 2. 生成取件决策表与歧义清单
+uv run bofgen select
+# 人工确认歧义项后，写入暂存目录的 selection-overrides.json
+
+# 3. 下载（GDrive/Dropbox/MediaFire/直连自动；受限来源进手动队列）
+uv run bofgen download            # 可加 --only 1,2,3 / --force
+uv run bofgen browser --save-state  # 用 agent-browser 处理 OneDrive 等
+
+# 4. 解压、命名与 HQ 化（成功后删除原始包）
+uv run bofgen process
+
+# 5. 打包（存在未就绪或校验失败的作品时拒绝打包）
+uv run bofgen pack --dry-run      # 先看切分
+uv run bofgen pack
+
+# 进度
+uv run bofgen status
+```
+
+## 目录与状态
+
+默认路径（均可用环境变量覆盖）：
+
+| 用途 | 默认路径 | 环境变量 |
+| --- | --- | --- |
+| 暂存（原始包、状态、报告） | `~/BMSCharts/Cache/BOF22Packs/` | `BOFGEN_STAGING` |
+| 作品目录 | `~/BMSCharts/Events/BOF22/` | `BOFGEN_EVENT_DIR` |
+| 大包输出 | `~/BMSCharts/Events/BOF22-Packages/` | `BOFGEN_PACKAGES_DIR` |
+| bms-resource-scripts | `~/Codes/bms-resource-scripts/` | `BMS_RESOURCE_SCRIPTS` |
+
+暂存目录中的关键文件：
+
+- `snapshot-152.toml`、`freeze.json`：冻结快照与元信息
+- `selection.csv`、`ambiguous.md`：取件决策表与歧义清单
+- `selection-overrides.json`：人工覆写（`{"编号": {"picks": ["url"], "reason": "..."}}`）
+- `downloads.json`：下载状态
+- `failed.md`、`manual.md`：下载失败与需人工下载清单
+- `process.json`、`processing-failed.md`：处理与校验状态
+- `manual/`：手动补件目录，文件名以 `<编号> ` 开头
+
+输出目录中的 `manifest.csv` 记录每个作品的取件链接与大小，`SHA256SUMS` 记录每个归档的 SHA-256。
+
+## 约定
+
+- 归档根直挂作品目录，作品目录名为 `<编号>. <标题> [<艺术家>]`（由 BMS 文件内容生成）
+- 单包压缩前大小严格小于 4GiB（默认），单作品自身超限时独占一包
+- 包名格式 `<event>-<date>-<type_order>-<type>-<startno>-<endno>.7z`
+- FINAL STRIKER 占位行（标题 `--------`、无链接）不参与打包，留给单独类型
+- 浮点 WAV（32 位 float）与源包中损坏的 WAV 保留原样，校验记为警告
+
+## 开发
+
+```bash
+uv run ruff check src
+uv run mypy src
+```

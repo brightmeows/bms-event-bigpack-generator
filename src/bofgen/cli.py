@@ -17,6 +17,7 @@ from .download import (
     save_state,
     summarize,
     write_reports,
+    write_reports_from_state,
 )
 from .listing import list_gdrive_folder
 from .pack import GIB
@@ -133,6 +134,7 @@ def cmd_download(args: argparse.Namespace) -> int:
     )
     write_reports(paths, results, snapshot)
     save_state(paths, _state_from_results(snapshot, results))
+    write_reports_from_state(paths, snapshot)
     LOGGER.info(summarize(results))
     LOGGER.info("失败清单：%s；手动清单：%s", paths.failed_md, paths.staging / "manual.md")
     return 0
@@ -219,12 +221,14 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_pack(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot, table = _load_table(paths)
+    write_reports_from_state(paths, snapshot)
     summary = run_pack(
         paths,
         snapshot,
         table,
         limit=int(args.max_gib * GIB),
         dry_run=args.dry_run,
+        reuse_archives=args.reuse_archives,
     )
     if summary.get("archives"):
         archives = summary["archives"]
@@ -270,6 +274,7 @@ def cmd_browser(args: argparse.Namespace) -> int:
     write_reports(paths, results, snapshot)
     if args.save_state:
         save_state(paths, _state_from_results(snapshot, results))
+        write_reports_from_state(paths, snapshot)
     LOGGER.info(summarize(results))
     return 0
 
@@ -309,6 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     pack = sub.add_parser("pack", help="按 4GiB 切分并生成归档与清单")
     pack.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
     pack.add_argument("--dry-run", action="store_true", help="只计算切分，不创建归档")
+    pack.add_argument("--reuse-archives", action="store_true", help="复用已有归档，只重建清单与哈希")
     pack.set_defaults(func=cmd_pack)
 
     browser = sub.add_parser("browser", help="用 agent-browser 处理 OneDrive/MEGA/百度/蓝奏")

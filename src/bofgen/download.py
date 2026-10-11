@@ -26,6 +26,7 @@ import requests
 from .paths import Paths
 from .select import Candidate
 from .snapshot import Snapshot, Work
+from .verify import find_work_dir
 
 LOGGER = logging.getLogger("bofgen.download")
 
@@ -341,6 +342,10 @@ def download_selections(
         record = WorkDownload(no=work.no)
         downloaded_urls: set[str] = set()
         if not force:
+            processed_dir = find_work_dir(paths.event_dir, work.no)
+            if processed_dir is not None and not processed_dir.name.strip().isdigit():
+                record.outcomes.append(DownloadOutcome(url="(processed)", path=processed_dir, size=0))
+                return record
             existing = _existing_files(paths, work)
             if existing and len(existing) >= len(picks):
                 record.outcomes = [
@@ -428,6 +433,41 @@ def write_reports(paths: Paths, results: dict[int, WorkDownload], snapshot: Snap
     if len(failed_lines) == 2:
         failed_lines.append("无。")
     if len(manual_lines) == 2:
+        manual_lines.append("无。")
+    paths.failed_md.write_text("\n".join(failed_lines) + "\n", encoding="utf-8")
+    (paths.staging / "manual.md").write_text("\n".join(manual_lines) + "\n", encoding="utf-8")
+
+
+def write_reports_from_state(paths: Paths, snapshot: Snapshot) -> None:
+    """从下载状态文件汇总失败与手动清单（避免部分运行覆盖完整报告）。"""
+    state = load_state(paths)
+    works_state_raw = state.get("works", {})
+    works_state = works_state_raw if isinstance(works_state_raw, dict) else {}
+    works = {work.no: work for work in snapshot.revealed}
+    failed_lines = ["# 下载失败清单", ""]
+    manual_lines = ["# 需浏览器或人工下载清单", ""]
+    any_failed = False
+    any_manual = False
+    for no in sorted(works):
+        info = works_state.get(str(no))
+        if not isinstance(info, dict):
+            continue
+        title = works[no].title
+        browser = info.get("browser") or []
+        errors = info.get("errors") or []
+        if browser:
+            any_manual = True
+            manual_lines.append(f"## No.{no} {title}")
+            manual_lines.extend(f"- {url}" for url in browser)
+            manual_lines.append("")
+        if errors:
+            any_failed = True
+            failed_lines.append(f"## No.{no} {title}")
+            failed_lines.extend(f"- {error}" for error in errors)
+            failed_lines.append("")
+    if not any_failed:
+        failed_lines.append("无。")
+    if not any_manual:
         manual_lines.append("无。")
     paths.failed_md.write_text("\n".join(failed_lines) + "\n", encoding="utf-8")
     (paths.staging / "manual.md").write_text("\n".join(manual_lines) + "\n", encoding="utf-8")
