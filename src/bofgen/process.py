@@ -180,16 +180,18 @@ def process_all(
     prior = prior_state or {}
     for work in snapshot.revealed:
         previous = prior.get(str(work.no))
+        dir_path = find_work_dir(paths.event_dir, work.no)
         if (
             not force_reconvert
             and isinstance(previous, dict)
             and previous.get("status") in {"processed", "skipped"}
-            and find_work_dir(paths.event_dir, work.no) is not None
+            and dir_path is not None
         ):
             results[work.no] = ProcessResult(
                 no=work.no,
                 status=str(previous.get("status")),
-                dir_name=str(previous.get("dir", "")),
+                # 以磁盘上的实际目录名为准，避免外部改名后状态里留着旧名
+                dir_name=dir_path.name,
                 warnings=list(previous.get("warnings", [])),
             )
             continue
