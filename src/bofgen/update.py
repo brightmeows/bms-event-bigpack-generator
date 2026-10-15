@@ -68,8 +68,8 @@ def plan_updates(paths: Paths, baseline_path: Path) -> UpdatePlan:
     reasons: dict[int, list[str]] = {}
     for work in current.revealed:
         old = baseline_by_no.get(work.no)
-        if old is None:
-            continue  # 新登记作品归新一轮 type 1，不属于 UPDATE
+        if old is None or not old.is_revealed:
+            continue  # 新登记作品归新一轮 type 1；基准中未揭示的占位是 FS 揭示，归 type 2
         why: list[str] = []
         if old.update != work.update:
             why.append(f"update 时间戳变化：{old.update or '空'} -> {work.update or '空'}")
