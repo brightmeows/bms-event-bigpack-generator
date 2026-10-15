@@ -44,7 +44,7 @@ uv run ty check
 
 ## 诊断注意
 
-- `bms-resource-scripts` 是 path 依赖，要求与本仓库同级（`../bms-resource-scripts`）；缺失时 `uv sync` 直接失败。
+- `bms-resource-scripts` 是 git 依赖（branch main，`uv.lock` 锁定具体版本），任意机器 clone 后 `uv sync` 直接成功；跟进上游改动跑 `uv lock --upgrade`。
 - GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连。
 - MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；百度与蓝奏等仍建议手动取回。
 - `flac` 命令行编码器不支持 32 位浮点 WAV（format type 3），转换失败后保留原文件并记警告。

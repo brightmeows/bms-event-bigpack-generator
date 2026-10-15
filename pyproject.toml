@@ -23,7 +23,7 @@ packages = ["src/bofgen"]
 package = true
 
 [tool.uv.sources]
-bms-resource-scripts = { path = "../bms-resource-scripts", editable = true }
+bms-resource-scripts = { git = "ssh://git@github.com/brightmeows/bms-resource-scripts.git", branch = "main" }
 
 [tool.ruff]
 target-version = "py312"

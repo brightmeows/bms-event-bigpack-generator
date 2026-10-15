@@ -9,8 +9,7 @@
 - 作品目录：`~/BMSCharts/Events/BOF22/`
 - 大包输出：`~/BMSCharts/Events/BOF22-Packages/`
 
-`bms-resource-scripts` 作为项目依赖安装（本地为可编辑的 path 依赖），
-不再通过路径注入加载。
+`bms-resource-scripts` 作为 git 依赖安装，不再通过路径注入加载。
 """
 
 from __future__ import annotations

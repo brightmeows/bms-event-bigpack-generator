@@ -8,7 +8,7 @@ BMS 活动大包生成器。以 manbow 活动数据为依据，自动完成：�
 
 - Python 3.12 以上，使用 [uv](https://docs.astral.sh/uv/) 管理依赖
 - `7z`（打包）、`flac`（HQ 化）；命令不在 PATH 时可在配置文件 `[tools]` 段指定路径
-- [bms-resource-scripts](https://github.com/brightmeows/bms-resource-scripts) 与本仓库同级存放（`../bms-resource-scripts`，作为 path 依赖自动安装）
+- [bms-resource-scripts](https://github.com/brightmeows/bms-resource-scripts)，git 依赖自动安装（branch main，版本由 `uv.lock` 锁定）
 - 可选：`agent-browser`（OneDrive、MEGA 等需要浏览器会话的来源）
 
 ## 使用
