@@ -32,8 +32,14 @@ uv run bofgen browser --save-state  # 用 agent-browser 处理 OneDrive 等
 uv run bofgen process
 
 # 5. 打包（存在未就绪或校验失败的作品时拒绝打包）
-uv run bofgen pack --dry-run      # 先看切分
-uv run bofgen pack
+uv run bofgen pack --type 1 --dry-run  # 先看切分（增量轮，自动排除已打包编号）
+uv run bofgen pack --type 1
+
+# 6. 后续组次（FS 揭示与修订作品的追加包；旧包冻结不变）
+uv run bofgen update-plan              # 检出修订作品并写 sha512 基准清单
+uv run bofgen pack --type 2 --only <FS 编号列表>   # FS 组单独成包
+uv run bofgen download --only <修订编号> && uv run bofgen process --only <修订编号> --force-reunpack
+uv run bofgen pack --type 3            # 只装变更文件的 UPDATE 差量包
 
 # 进度
 uv run bofgen status

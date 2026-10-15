@@ -8,7 +8,7 @@
 
 ## 管道
 
-`snapshot` → `select` → `download` / `browser` → `process` → `pack`，`status` 查看进度。
+`snapshot` → `select` → `download` / `browser` → `process` → `update-plan` → `pack`，`status` 查看进度。
 
 | 子命令 | 作用 |
 | --- | --- |
