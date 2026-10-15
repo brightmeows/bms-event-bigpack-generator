@@ -78,6 +78,8 @@ ignore = [
 "src/bofgen/cli.py" = ["PLR0912", "PLR0915", "TRY400"]
 "src/bofgen/download.py" = ["PLR0913", "PLR0915", "PLR0917"]
 "src/bofgen/pack.py" = ["PLR0912", "PLR0913", "PLR0917"]
+# process_all 的处理选项参数逐步累积（重转/重解），拆对象风险大于收益。
+"src/bofgen/process.py" = ["PLR0913", "PLR0917"]
 "src/bofgen/select.py" = ["PLR0912", "PLR0915"]
 
 [tool.ruff.lint.isort]

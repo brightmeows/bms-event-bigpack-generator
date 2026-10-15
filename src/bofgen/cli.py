@@ -21,7 +21,7 @@ from .download import (
     write_reports_from_state,
 )
 from .listing import list_gdrive_folder
-from .pack import GIB
+from .pack import GIB, TYPE_REGISTRY
 from .pack import pack as run_pack
 from .paths import Paths, resolve_paths
 from .process import (
@@ -32,6 +32,7 @@ from .process import (
 )
 from .select import SelectionTable, apply_overrides, build_table, write_ambiguous_md, write_csv
 from .snapshot import Snapshot, freeze, load_snapshot
+from .update import latest_baseline_snapshot, plan_updates, write_baseline
 from .verify import find_raw_files, find_work_dir
 
 LOGGER = logging.getLogger("bofgen")
@@ -163,6 +164,7 @@ def cmd_process(args: argparse.Namespace) -> int:
         remove_media=not args.no_cleanup,
         prior_state=_prior_works(paths),
         force_reconvert=args.reconvert,
+        force_reunpack=args.force_reunpack,
     )
     failing = write_failed_report(paths, results)
     save_process_state(paths, results)
@@ -226,10 +228,30 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update_plan(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    baseline_path = Path(args.baseline) if args.baseline else latest_baseline_snapshot(paths)
+    if baseline_path is None or not baseline_path.is_file():
+        LOGGER.error("找不到历史冻结快照作基准：请用 --baseline 指定 snapshot-<id>-<日期>.toml")
+        return 2
+    plan = plan_updates(paths, baseline_path)
+    if not plan.nos:
+        LOGGER.info("对比基准 %s：无修订作品，无需 UPDATE 包", baseline_path.name)
+        return 0
+    write_baseline(paths, plan.nos)
+    plan.save(paths)
+    LOGGER.info("基准快照：%s（冻结日 %s）", baseline_path.name, plan.baseline_date)
+    for no in plan.nos:
+        LOGGER.info("  No.%s：%s", no, "；".join(plan.reasons[no]))
+    LOGGER.info("修订 %s 个；基准清单与计划已写入暂存目录，处理后用 pack --type 3 打包", len(plan.nos))
+    return 0
+
+
 def cmd_pack(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot, table = _load_table(paths)
     write_reports_from_state(paths, snapshot)
+    only = {int(token) for token in args.only.split(",")} if args.only else None
     summary = run_pack(
         paths,
         snapshot,
@@ -238,6 +260,8 @@ def cmd_pack(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         reuse_archives=args.reuse_archives,
         repack=args.repack,
+        pack_type=args.type,
+        only_nos=only,
     )
     if summary.get("archives"):
         archives = summary["archives"]
@@ -318,12 +342,23 @@ def build_parser() -> argparse.ArgumentParser:
     process.add_argument("--only", help="只处理指定作品编号，逗号分隔")
     process.add_argument("--no-cleanup", action="store_true", help="跳过冗余媒体清理")
     process.add_argument("--reconvert", action="store_true", help="对已处理作品重新执行 HQ 转换")
+    process.add_argument(
+        "--force-reunpack", action="store_true", help="修订作品丢弃现有目录并重新解压（type 3 用，先跑 update-plan）"
+    )
     process.set_defaults(func=cmd_process)
 
     status = sub.add_parser("status", help="查看当前进度")
     status.set_defaults(func=cmd_status)
 
     pack = sub.add_parser("pack", help="按 4GiB 切分并生成归档与清单")
+    pack.add_argument(
+        "--type",
+        type=int,
+        choices=sorted(TYPE_REGISTRY),
+        default=1,
+        help="打包类型：1 NEW-GENERAL（增量轮）/ 2 NEW-FINAL-STRIKER / 3 UPDATE",
+    )
+    pack.add_argument("--only", help="只打包指定作品编号，逗号分隔（type 2 传 FS 编号集合）")
     pack.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
     pack.add_argument("--dry-run", action="store_true", help="只计算切分，不创建归档")
     pack.add_argument("--reuse-archives", action="store_true", help="复用已有归档，只重建清单与哈希")
@@ -335,6 +370,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="只重建列出的归档（逗号分隔或重复传入），其余沿用现有文件并重新核对",
     )
     pack.set_defaults(func=cmd_pack)
+
+    update = sub.add_parser("update-plan", help="检出 type 3 UPDATE 修订作品并写基准清单")
+    update.add_argument("--baseline", help="基准快照路径；缺省取暂存目录里最新一份历史冻结快照")
+    update.set_defaults(func=cmd_update_plan)
 
     browser = sub.add_parser("browser", help="用 agent-browser 处理 OneDrive/MEGA/百度/蓝奏")
     browser.add_argument("--only", help="只处理指定作品编号，逗号分隔")

@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import logging
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +15,7 @@ from .config import resolve_executable
 from .paths import Paths
 from .select import Selection, SelectionTable
 from .snapshot import Snapshot, Work
+from .update import UpdatePlan, changed_files, dir_manifest, load_baseline
 from .verify import WorkCheck, find_raw_files, find_work_dir, verify_work
 
 LOGGER = logging.getLogger("bofgen.pack")
@@ -21,8 +23,16 @@ LOGGER = logging.getLogger("bofgen.pack")
 GIB = 1024**3
 DEFAULT_LIMIT = 4 * GIB
 DEFAULT_SEVEN_ZIP = "7z"
-TYPE_ORDER = 1
-TYPE_NAME = "NEW-GENERAL"
+
+# 打包类型：type_order -> 包名类型字段（requirement.md 类型体系）
+TYPE_REGISTRY: dict[int, str] = {
+    1: "NEW-GENERAL",
+    2: "NEW-FINAL-STRIKER",
+    3: "UPDATE",
+}
+UPDATE_PACK_TYPE = 3
+
+UPDATE_BUILD_DIRNAME = "update-build"
 
 
 @dataclass
@@ -47,14 +57,22 @@ def dir_size(path: Path) -> int:
 
 
 def collect_works(
-    paths: Paths, snapshot: Snapshot, table: SelectionTable
+    paths: Paths,
+    snapshot: Snapshot,
+    table: SelectionTable,
+    only_nos: set[int] | None = None,
+    skip_nos: set[int] | None = None,
 ) -> tuple[list[WorkEntry], list[int], dict[int, WorkCheck]]:
-    """收集待打包作品；返回 (条目, 未就绪编号, 校验结果)。"""
+    """收集待打包作品；只收集本轮集合内的作品，返回 (条目, 未就绪编号, 校验结果)。"""
     by_no = {item.work.no: item for item in table.selections}
     entries: list[WorkEntry] = []
     not_ready: list[int] = []
     checks: dict[int, WorkCheck] = {}
     for work in snapshot.revealed:
+        if only_nos is not None and work.no not in only_nos:
+            continue
+        if skip_nos is not None and work.no in skip_nos:
+            continue
         raw = find_raw_files(paths.raw_dir, work.no) + find_raw_files(paths.manual_dir, work.no)
         dir_path = find_work_dir(paths.event_dir, work.no)
         check = verify_work(paths, work.no)
@@ -101,13 +119,13 @@ def split_works(entries: list[WorkEntry], limit: int = DEFAULT_LIMIT) -> list[li
     return groups
 
 
-def archive_name(event: str, date: str, group: list[WorkEntry]) -> str:
+def archive_name(event: str, date: str, pack_type: int, group: list[WorkEntry]) -> str:
     start = min(entry.work.no for entry in group)
     end = max(entry.work.no for entry in group)
-    return f"{event}-{date}-{TYPE_ORDER}-{TYPE_NAME}-{start:03d}-{end:03d}.7z"
+    return f"{event}-{date}-{pack_type}-{TYPE_REGISTRY[pack_type]}-{start:03d}-{end:03d}.7z"
 
 
-def create_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
+def create_archive(paths: Paths, archive: Path, group: list[WorkEntry], root: Path | None = None) -> None:
     # 7z a 对已有归档是更新语义，重建时会留下旧条目（如改名前的目录），先删除
     archive.unlink(missing_ok=True)
     command = [
@@ -122,7 +140,7 @@ def create_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
         *[entry.dir_name for entry in group],
     ]
     LOGGER.info("创建归档 %s（%s 个作品）", archive.name, len(group))
-    subprocess.run(command, cwd=paths.event_dir, check=True)
+    subprocess.run(command, cwd=root if root is not None else paths.event_dir, check=True)
 
 
 def verify_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
@@ -154,38 +172,68 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_manifest(paths: Paths, groups: list[list[WorkEntry]], archives: list[Path], date: str) -> None:
+MANIFEST_COLUMNS = ["archive", "no", "title", "artist", "team", "dir", "size_bytes", "declared_kb", "picks", "warnings"]
+
+
+def _read_manifest_rows(paths: Paths) -> list[dict[str, str]]:
     manifest = paths.packages_dir / "manifest.csv"
-    with manifest.open("w", encoding="utf-8", newline="") as handle:
+    if not manifest.is_file():
+        return []
+    with manifest.open("r", encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _merge_manifest_rows(paths: Paths, new_rows: list[list[str | int]]) -> None:
+    """追加模式：保留其它归档的既有行，替换本次归档的行（冻结口径下旧包行永不变）。"""
+    names = {row[0] for row in new_rows}
+    kept = [row for row in _read_manifest_rows(paths) if row.get("archive") not in names]
+    with (paths.packages_dir / "manifest.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(
-            ["archive", "no", "title", "artist", "team", "dir", "size_bytes", "declared_kb", "picks", "warnings"]
-        )
-        for group, archive in zip(groups, archives, strict=True):
-            for entry in group:
-                picks = " ;; ".join(candidate.url for candidate in (entry.selection.picks if entry.selection else []))
-                writer.writerow(
-                    [
-                        archive.name,
-                        entry.work.no,
-                        entry.work.title,
-                        entry.work.artist,
-                        entry.work.team,
-                        entry.dir_name,
-                        entry.size,
-                        "" if entry.work.size_kb is None else f"{entry.work.size_kb:.0f}",
-                        picks,
-                        " / ".join(entry.warnings),
-                    ]
-                )
-    LOGGER.info("清单：%s", manifest)
+        writer.writerow(MANIFEST_COLUMNS)
+        for row in kept:
+            writer.writerow([row.get(column, "") for column in MANIFEST_COLUMNS])
+        writer.writerows(new_rows)
+
+
+def manifest_row(archive: Path, entry: WorkEntry) -> list[str | int]:
+    picks = " ;; ".join(candidate.url for candidate in (entry.selection.picks if entry.selection else []))
+    return [
+        archive.name,
+        entry.work.no,
+        entry.work.title,
+        entry.work.artist,
+        entry.work.team,
+        entry.dir_name,
+        entry.size,
+        "" if entry.work.size_kb is None else f"{entry.work.size_kb:.0f}",
+        picks,
+        " / ".join(entry.warnings),
+    ]
+
+
+def write_manifest(paths: Paths, groups: list[list[WorkEntry]], archives: list[Path], date: str) -> None:
+    new_rows: list[list[str | int]] = [
+        manifest_row(archive, entry) for group, archive in zip(groups, archives, strict=True) for entry in group
+    ]
+    _merge_manifest_rows(paths, new_rows)
+    LOGGER.info("清单：%s（追加 %s 行）", paths.packages_dir / "manifest.csv", len(new_rows))
 
 
 def write_sha256sums(paths: Paths, archives: list[Path]) -> None:
     sums = paths.packages_dir / "SHA256SUMS"
-    lines = [f"{sha256_file(archive)}  {archive.name}" for archive in archived_sorted(archives)]
+    names = {archive.name for archive in archives}
+    kept: list[tuple[str, str]] = []
+    if sums.is_file():
+        for line in sums.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            _, _, name = line.partition("  ")
+            if name not in names:
+                kept.append((name, line))
+    fresh = [(archive.name, f"{sha256_file(archive)}  {archive.name}") for archive in archived_sorted(archives)]
+    lines = [line for _, line in sorted(kept + fresh)]
     sums.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-    LOGGER.info("SHA-256：%s", sums)
+    LOGGER.info("SHA-256：%s（追加 %s 个）", sums, len(fresh))
 
 
 def archived_sorted(archives: list[Path]) -> list[Path]:
@@ -205,6 +253,11 @@ def repack_targets(repack: list[str] | None, archives: list[Path]) -> set[str] |
     return set(requested)
 
 
+def manifest_recorded_nos(paths: Paths) -> set[int]:
+    """既有清单里已打包的作品编号（type 1 增量轮的排除集合）。"""
+    return {int(row["no"]) for row in _read_manifest_rows(paths) if row.get("no", "").strip().isdigit()}
+
+
 def pack(
     paths: Paths,
     snapshot: Snapshot,
@@ -213,8 +266,15 @@ def pack(
     dry_run: bool = False,
     reuse_archives: bool = False,
     repack: list[str] | None = None,
+    pack_type: int = 1,
+    only_nos: set[int] | None = None,
 ) -> dict[str, object]:
-    entries, not_ready, checks = collect_works(paths, snapshot, table)
+    if pack_type == UPDATE_PACK_TYPE:
+        return pack_update(paths, snapshot, table, limit=limit, dry_run=dry_run)
+    skip_nos = manifest_recorded_nos(paths) if pack_type == 1 else None
+    if skip_nos:
+        LOGGER.info("type %s 增量轮：排除已打包的 %s 个作品", pack_type, len(skip_nos))
+    entries, not_ready, checks = collect_works(paths, snapshot, table, only_nos=only_nos, skip_nos=skip_nos)
     failing = sorted(no for no, check in checks.items() if not check.ok and no not in not_ready)
     total_bytes = sum(entry.size for entry in entries)
     summary = {
@@ -234,7 +294,7 @@ def pack(
         )
         return summary
     groups = split_works(entries, limit=limit)
-    archives = [paths.packages_dir / archive_name(paths.event, snapshot.date, group) for group in groups]
+    archives = [paths.packages_dir / archive_name(paths.event, snapshot.date, pack_type, group) for group in groups]
     targets = repack_targets(repack, archives)
     LOGGER.info("切分结果：%s 个包（压缩前合计 %.2f GiB）", len(groups), total_bytes / GIB)
     for group, archive in zip(groups, archives, strict=True):
@@ -270,4 +330,115 @@ def pack(
     summary["archives"] = [archive.name for archive in archives]
     if (paths.staging / "pack-blocked.json").is_file():
         (paths.staging / "pack-blocked.json").unlink()
+    return summary
+
+
+def _collect_update_entries(
+    paths: Paths,
+    snapshot: Snapshot,
+    table: SelectionTable,
+    plan: UpdatePlan,
+    baseline: dict[str, dict[str, object]],
+) -> tuple[list[WorkEntry], list[int], list[int], dict[int, list[str]]]:
+    """按基准清单算每个修订作品的变更文件与变更体积。"""
+    by_no = {item.work.no: item for item in table.selections}
+    works_by_no = {work.no: work for work in snapshot.works}
+    entries: list[WorkEntry] = []
+    missing: list[int] = []
+    unchanged: list[int] = []
+    changed_by_no: dict[int, list[str]] = {}
+    for no in plan.nos:
+        work = works_by_no.get(no)
+        dir_path = find_work_dir(paths.event_dir, no)
+        if work is None or dir_path is None:
+            missing.append(no)
+            continue
+        baseline_entry = baseline.get(str(no), {})
+        baseline_files = baseline_entry.get("files", {})
+        if not isinstance(baseline_files, dict):
+            baseline_files = {}
+        changed = changed_files(baseline_files, dir_manifest(dir_path))
+        if not changed:
+            unchanged.append(no)
+            continue
+        size = sum((dir_path / relative).stat().st_size for relative in changed)
+        changed_by_no[no] = changed
+        entries.append(
+            WorkEntry(
+                work=work,
+                dir_name=dir_path.name,
+                dir_path=dir_path,
+                size=size,
+                selection=by_no.get(no),
+                warnings=[f"UPDATE：变更 {len(changed)} 个文件"],
+            )
+        )
+    return entries, missing, unchanged, changed_by_no
+
+
+def pack_update(
+    paths: Paths,
+    snapshot: Snapshot,
+    table: SelectionTable,
+    limit: int = DEFAULT_LIMIT,
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """type 3 UPDATE：按基准清单差量打包修订作品。
+
+    只装处理前后发生变化的文件，目录结构沿用作品目录现状；
+    门禁与清单、校验和均按追加口径，不触碰既有归档。
+    """
+    plan = UpdatePlan.load(paths)
+    baseline = load_baseline(paths)
+    entries, missing, unchanged, changed_by_no = _collect_update_entries(paths, snapshot, table, plan, baseline)
+    summary: dict[str, object] = {
+        "planned": len(plan.nos),
+        "entries": len(entries),
+        "missing": missing,
+        "unchanged": unchanged,
+    }
+    if missing:
+        LOGGER.error("修订作品缺目录，按约定不打包：%s", ", ".join(str(no) for no in missing))
+        return summary
+    if not entries:
+        LOGGER.warning("修订作品均无文件变更，本次不产出 UPDATE 包")
+        return summary
+    build_root = paths.staging / UPDATE_BUILD_DIRNAME
+    if not dry_run:
+        shutil.rmtree(build_root, ignore_errors=True)
+        build_root.mkdir(parents=True)
+        for entry in entries:
+            target_root = build_root / entry.dir_name
+            target_root.mkdir(parents=True)
+            for relative in changed_by_no[entry.work.no]:
+                source = entry.dir_path / relative
+                destination = target_root / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+    groups = split_works(entries, limit=limit)
+    archives = [paths.packages_dir / archive_name(paths.event, snapshot.date, 3, group) for group in groups]
+    LOGGER.info("UPDATE 切分：%s 个包（变更合计 %.2f GiB）", len(groups), sum(entry.size for entry in entries) / GIB)
+    for group, archive in zip(groups, archives, strict=True):
+        LOGGER.info(
+            "  %s：No.%s-%s，%s 个作品，变更 %.2f GiB",
+            archive.name,
+            min(entry.work.no for entry in group),
+            max(entry.work.no for entry in group),
+            len(group),
+            sum(entry.size for entry in group) / GIB,
+        )
+    if dry_run:
+        summary["archives"] = [archive.name for archive in archives]
+        return summary
+    paths.packages_dir.mkdir(parents=True, exist_ok=True)
+    for group, archive in zip(groups, archives, strict=True):
+        create_archive(paths, archive, group, root=build_root)
+        verify_archive(paths, archive, group)
+    new_rows = [
+        manifest_row(archive, entry) for group, archive in zip(groups, archives, strict=True) for entry in group
+    ]
+    _merge_manifest_rows(paths, new_rows)
+    write_sha256sums(paths, archives)
+    shutil.rmtree(build_root, ignore_errors=True)
+    summary["archives"] = [archive.name for archive in archives]
     return summary

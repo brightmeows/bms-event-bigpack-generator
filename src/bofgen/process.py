@@ -110,10 +110,16 @@ def _transfer_audio_recursive(work_dir: Path) -> None:
             )
 
 
-def process_work(paths: Paths, work: Work, force_reconvert: bool = False) -> ProcessResult:
+def process_work(
+    paths: Paths, work: Work, force_reconvert: bool = False, force_reunpack: bool = False
+) -> ProcessResult:
     result = ProcessResult(no=work.no, status="pending")
     raws = find_raw_files(paths.raw_dir, work.no) + find_raw_files(paths.manual_dir, work.no)
     existing = find_work_dir(paths.event_dir, work.no)
+    if force_reunpack and existing is not None and raws:
+        # type 3 修订重解：现有目录整个替换成新包内容（先在 update-plan 阶段留基准清单）
+        shutil.rmtree(existing, ignore_errors=True)
+        existing = None
     if existing is not None and existing.name.strip().isdigit():
         if raws:
             shutil.rmtree(existing, ignore_errors=True)
@@ -186,6 +192,7 @@ def process_all(
     remove_media: bool = True,
     prior_state: dict[str, object] | None = None,
     force_reconvert: bool = False,
+    force_reunpack: bool = False,
 ) -> dict[int, ProcessResult]:
     results: dict[int, ProcessResult] = {}
     prior = prior_state or {}
@@ -195,6 +202,7 @@ def process_all(
         dir_path = find_work_dir(paths.event_dir, work.no)
         if (
             not force_reconvert
+            and not force_reunpack
             and isinstance(previous, dict)
             and previous.get("status") in {"processed", "skipped"}
             and dir_path is not None
@@ -207,7 +215,7 @@ def process_all(
                 warnings=list(previous.get("warnings", [])),
             )
             continue
-        result = process_work(paths, work, force_reconvert=force_reconvert)
+        result = process_work(paths, work, force_reconvert=force_reconvert, force_reunpack=force_reunpack)
         results[work.no] = result
         if result.status == "processed":
             LOGGER.info("No.%s 处理完成：%s", work.no, result.dir_name or work.title)

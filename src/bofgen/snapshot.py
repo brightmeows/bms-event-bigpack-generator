@@ -101,9 +101,14 @@ def file_sha256(path: Path) -> str:
 
 
 def freeze(source_toml: Path, source_details: Path | None, paths: Paths, date: str | None = None) -> Snapshot:
-    """把刷新后的快照复制进暂存目录并记录元信息。"""
+    """把刷新后的快照复制进暂存目录并记录元信息。
+
+    已有的冻结快照先按其冻结日期备份成 ``snapshot-<id>-<date>.toml``，
+    保留历史基准（type 3 UPDATE 的检出依赖旧快照）。
+    """
     snapshot = load_snapshot(source_toml, date=date)
     paths.ensure()
+    _backup_previous_freeze(paths)
     paths.frozen_toml.write_bytes(source_toml.read_bytes())
     if source_details is not None and source_details.is_file():
         paths.frozen_details.write_bytes(source_details.read_bytes())
@@ -124,3 +129,18 @@ def freeze(source_toml: Path, source_details: Path | None, paths: Paths, date: s
     paths.freeze_json.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _ = frozen
     return snapshot
+
+
+def _backup_previous_freeze(paths: Paths) -> None:
+    """把上一轮冻结快照按其日期备份，基准快照不丢失。"""
+    if not paths.frozen_toml.exists():
+        return
+    previous_date = ""
+    if paths.freeze_json.is_file():
+        previous = json.loads(paths.freeze_json.read_text(encoding="utf-8"))
+        previous_date = str(previous.get("date", ""))
+    if not previous_date:
+        return
+    backup = paths.staging / f"snapshot-{paths.snapshot_id}-{previous_date}.toml"
+    if not backup.exists():
+        paths.frozen_toml.replace(backup)
