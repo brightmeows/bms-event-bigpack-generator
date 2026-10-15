@@ -10,6 +10,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .config import resolve_executable
 from .paths import Paths
 from .select import Selection, SelectionTable
 from .snapshot import Snapshot, Work
@@ -19,6 +20,7 @@ LOGGER = logging.getLogger("bofgen.pack")
 
 GIB = 1024**3
 DEFAULT_LIMIT = 4 * GIB
+DEFAULT_SEVEN_ZIP = "7z"
 TYPE_ORDER = 1
 TYPE_NAME = "NEW-GENERAL"
 
@@ -109,7 +111,7 @@ def create_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
     # 7z a 对已有归档是更新语义，重建时会留下旧条目（如改名前的目录），先删除
     archive.unlink(missing_ok=True)
     command = [
-        "7z",
+        resolve_executable(paths.tools.seven_zip, DEFAULT_SEVEN_ZIP),
         "a",
         "-t7z",
         "-mx=5",
@@ -123,8 +125,9 @@ def create_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
     subprocess.run(command, cwd=paths.event_dir, check=True)
 
 
-def verify_archive(archive: Path, group: list[WorkEntry]) -> None:
-    result = subprocess.run(["7z", "l", "-slt", str(archive)], capture_output=True, text=True, check=True)
+def verify_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
+    seven_zip = resolve_executable(paths.tools.seven_zip, DEFAULT_SEVEN_ZIP)
+    result = subprocess.run([seven_zip, "l", "-slt", str(archive)], capture_output=True, text=True, check=True)
     tops: set[str] = set()
     for line in result.stdout.splitlines():
         if line.startswith("Path = "):
@@ -261,7 +264,7 @@ def pack(
             LOGGER.info("沿用现有归档：%s", archive.name)
         else:
             create_archive(paths, archive, group)
-        verify_archive(archive, group)
+        verify_archive(paths, archive, group)
     write_manifest(paths, groups, archives, snapshot.date)
     write_sha256sums(paths, archives)
     summary["archives"] = [archive.name for archive in archives]

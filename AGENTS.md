@@ -34,7 +34,7 @@ uv run ty check
 ## 约定
 
 - 权威源唯一：ruff/ty 配置在 `pyproject.toml`，打包口径在 `docs/requirement-append.md`，产出记录在输出目录的 `manifest.csv` 与 `SHA256SUMS`；代码与文档不重复这些事实。
-- 目录：暂存 `~/BMSCharts/Cache/BOF22Packs/`，作品目录 `~/BMSCharts/Events/BOF22/`，输出 `~/BMSCharts/Events/BOF22-Packages/`；均可用 `BOFGEN_*` 环境变量覆盖。
+- 目录：默认 `~/BMSCharts/Cache/BOF22Packs/`（暂存）、`~/BMSCharts/Events/BOF22/`（作品）、`~/BMSCharts/Events/BOF22-Packages/`（输出）；可用仓库外配置文件或 `BOFGEN_*` 环境变量覆盖（优先级环境变量 > 配置文件 > 默认布局），配置文件查找与 `[tools]` 命令路径见 README。
 - 包名 `<event>-<date>-<type_order>-<type>-<startno>-<endno>.7z`；单包压缩前严格小于 4GiB；归档根直挂作品目录。
 - 取件规则：最高音质加最高画质自动判定，无法判定的歧义项列清单人工确认；覆写必须写 `reason`。
 - 失败门禁：任一作品下载、解压、命名或解析失败时拒绝打包；浮点 WAV 与源包损坏 WAV 保留原样、仅记警告（理由与判据见需求补充文档）。

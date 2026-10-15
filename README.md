@@ -7,7 +7,7 @@ BMS 活动大包生成器。以 manbow 活动数据为依据，自动完成：�
 ## 环境要求
 
 - Python 3.12 以上，使用 [uv](https://docs.astral.sh/uv/) 管理依赖
-- `7z`（打包）、`flac`（HQ 化）
+- `7z`（打包）、`flac`（HQ 化）；命令不在 PATH 时可在配置文件 `[tools]` 段指定路径
 - [bms-resource-scripts](https://github.com/brightmeows/bms-resource-scripts) 与本仓库同级存放（`../bms-resource-scripts`，作为 path 依赖自动安装）
 - 可选：`agent-browser`（OneDrive、MEGA 等需要浏览器会话的来源）
 
@@ -41,7 +41,24 @@ uv run bofgen status
 
 ## 目录与状态
 
-默认路径（均可用环境变量覆盖）：
+路径默认用 `~/BMSCharts` 布局（Windows 同构，即 `%USERPROFILE%\BMSCharts`），可用仓库外配置文件或环境变量覆盖，优先级为环境变量 > 配置文件。配置文件不进仓库，查找顺序：
+
+1. `--config` 参数或 `BOFGEN_CONFIG` 环境变量（指定但文件缺失时报错退出）
+2. 平台配置目录：Linux 为 `~/.config/bofgen/config.toml`，Windows 为 `%APPDATA%\bofgen\config.toml`
+3. 未找到时全部走默认布局
+
+```toml
+[paths]
+staging = "~/BMSCharts/Cache/BOF22Packs"
+event_dir = "~/BMSCharts/Events/BOF22"
+packages_dir = "~/BMSCharts/Events/BOF22-Packages"
+
+[tools]
+# 缺省从 PATH 查找，可指定完整路径（Windows 上 7-Zip 常不在 PATH）
+seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
+# flac = ""
+# agent_browser = ""
+```
 
 | 用途 | 默认路径 | 环境变量 |
 | --- | --- | --- |

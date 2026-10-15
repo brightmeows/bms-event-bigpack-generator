@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,6 +88,16 @@ def _walk_dirs(root: Path) -> list[Path]:
     dirs = [root]
     dirs.extend(child for child in sorted(root.rglob("*")) if child.is_dir())
     return dirs
+
+
+def _ensure_flac_on_path(paths: Paths) -> None:
+    """上游 HQ 转换经 PATH 查找 flac；配置为绝对路径时把所在目录前置进 PATH。"""
+    configured = paths.tools.flac
+    if configured is None:
+        return
+    candidate = Path(configured).expanduser()
+    if candidate.is_absolute():
+        os.environ["PATH"] = f"{candidate.parent}{os.pathsep}{os.environ.get('PATH', '')}"
 
 
 def _transfer_audio_recursive(work_dir: Path) -> None:
@@ -178,6 +189,7 @@ def process_all(
 ) -> dict[int, ProcessResult]:
     results: dict[int, ProcessResult] = {}
     prior = prior_state or {}
+    _ensure_flac_on_path(paths)
     for work in snapshot.revealed:
         previous = prior.get(str(work.no))
         dir_path = find_work_dir(paths.event_dir, work.no)

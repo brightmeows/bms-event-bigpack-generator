@@ -8,7 +8,8 @@ import logging
 import sys
 from pathlib import Path
 
-from .browser import download_name, fetch_via_browser, move_download, reset_session
+from .browser import DEFAULT_AGENT_BROWSER, download_name, fetch_via_browser, move_download, reset_session
+from .config import ConfigError, resolve_executable
 from .download import (
     BROWSER_KINDS,
     WorkDownload,
@@ -48,7 +49,7 @@ def _setup_logging(verbose: bool) -> None:
 
 
 def _paths_from_args(args: argparse.Namespace) -> Paths:
-    return resolve_paths(event=args.event, snapshot_id=args.snapshot_id)
+    return resolve_paths(event=args.event, snapshot_id=args.snapshot_id, config_path=args.config)
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
@@ -250,8 +251,9 @@ def cmd_browser(args: argparse.Namespace) -> int:
     snapshot, table = _load_table(paths)
     only = {int(token) for token in args.only.split(",")} if args.only else None
     session = args.session
+    executable = resolve_executable(paths.tools.agent_browser, DEFAULT_AGENT_BROWSER)
     download_dir = paths.cache_dir / "browser-dl"
-    reset_session(session, download_dir)
+    reset_session(session, download_dir, executable)
     browser_selections = [
         item
         for item in table.selections
@@ -268,7 +270,7 @@ def cmd_browser(args: argparse.Namespace) -> int:
             if candidate.kind not in BROWSER_KINDS:
                 continue
             LOGGER.info("No.%s 浏览器下载：%s（%s）", no, candidate.label or candidate.url, candidate.kind)
-            fetched = fetch_via_browser(candidate.url, download_dir, session)
+            fetched = fetch_via_browser(candidate.url, download_dir, session, executable)
             if fetched is None:
                 LOGGER.warning("No.%s 浏览器下载失败：%s", no, candidate.url)
                 continue
@@ -289,6 +291,7 @@ def cmd_browser(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bofgen", description="BMS 活动大包生成器")
+    parser.add_argument("--config", help="配置文件路径；缺省依次查 BOFGEN_CONFIG 与平台配置目录")
     parser.add_argument("--event", default="BOF22")
     parser.add_argument("--snapshot-id", default="152")
     parser.add_argument("--verbose", action="store_true")
@@ -345,7 +348,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except ConfigError as exc:
+        LOGGER.error("%s", exc)
+        return 2
 
 
 if __name__ == "__main__":

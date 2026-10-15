@@ -1,6 +1,9 @@
 """目录与路径配置。
 
-默认布局（可用环境变量覆盖）：
+目录来源优先级：BOFGEN_* 环境变量 > 仓库外配置文件（查找见 config）
+> ~/BMSCharts 兜底。外部命令配置值随 Paths.tools 传递，由使用方解析。
+
+默认布局：
 
 - 暂存：`~/BMSCharts/Cache/BOF22Packs/`
 - 作品目录：`~/BMSCharts/Events/BOF22/`
@@ -16,6 +19,12 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import Config, Tools, load_config
+
+STAGING_ENV_VAR = "BOFGEN_STAGING"
+EVENT_DIR_ENV_VAR = "BOFGEN_EVENT_DIR"
+PACKAGES_DIR_ENV_VAR = "BOFGEN_PACKAGES_DIR"
+
 
 @dataclass(frozen=True)
 class Paths:
@@ -24,6 +33,7 @@ class Paths:
     staging: Path
     event_dir: Path
     packages_dir: Path
+    tools: Tools
 
     @property
     def raw_dir(self) -> Path:
@@ -100,15 +110,27 @@ class Paths:
             path.mkdir(parents=True, exist_ok=True)
 
 
-def resolve_paths(event: str = "BOF22", snapshot_id: str = "152") -> Paths:
+def _pick_dir(env: str | None, from_config: Path | None, default: Path) -> Path:
+    """环境变量 > 配置文件 > 兜底；~ 统一展开。"""
+    if env:
+        return Path(env).expanduser()
+    if from_config is not None:
+        return from_config
+    return default
+
+
+def resolve_paths(event: str = "BOF22", snapshot_id: str = "152", config_path: str | None = None) -> Paths:
+    config: Config = load_config(config_path)
     home = Path.home()
-    staging = Path(os.environ.get("BOFGEN_STAGING", home / "BMSCharts" / "Cache" / "BOF22Packs"))
-    event_dir = Path(os.environ.get("BOFGEN_EVENT_DIR", home / "BMSCharts" / "Events" / event))
-    packages_dir = Path(os.environ.get("BOFGEN_PACKAGES_DIR", home / "BMSCharts" / "Events" / f"{event}-Packages"))
     return Paths(
         event=event,
         snapshot_id=snapshot_id,
-        staging=staging,
-        event_dir=event_dir,
-        packages_dir=packages_dir,
+        staging=_pick_dir(os.environ.get(STAGING_ENV_VAR), config.staging, home / "BMSCharts" / "Cache" / "BOF22Packs"),
+        event_dir=_pick_dir(os.environ.get(EVENT_DIR_ENV_VAR), config.event_dir, home / "BMSCharts" / "Events" / event),
+        packages_dir=_pick_dir(
+            os.environ.get(PACKAGES_DIR_ENV_VAR),
+            config.packages_dir,
+            home / "BMSCharts" / "Events" / f"{event}-Packages",
+        ),
+        tools=config.tools,
     )
