@@ -101,10 +101,10 @@ def split_works(entries: list[WorkEntry], limit: int = DEFAULT_LIMIT) -> list[li
     return groups
 
 
-def archive_name(date: str, group: list[WorkEntry]) -> str:
+def archive_name(event: str, date: str, group: list[WorkEntry]) -> str:
     start = min(entry.work.no for entry in group)
     end = max(entry.work.no for entry in group)
-    return f"BOF22-{date}-{TYPE_ORDER}-{TYPE_NAME}-{start:03d}-{end:03d}.7z"
+    return f"{event}-{date}-{TYPE_ORDER}-{TYPE_NAME}-{start:03d}-{end:03d}.7z"
 
 
 def create_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
@@ -234,7 +234,7 @@ def pack(
         )
         return summary
     groups = split_works(entries, limit=limit)
-    archives = [paths.packages_dir / archive_name(snapshot.date, group) for group in groups]
+    archives = [paths.packages_dir / archive_name(paths.event, snapshot.date, group) for group in groups]
     targets = repack_targets(repack, archives)
     LOGGER.info("切分结果：%s 个包（压缩前合计 %.2f GiB）", len(groups), total_bytes / GIB)
     for group, archive in zip(groups, archives, strict=True):
