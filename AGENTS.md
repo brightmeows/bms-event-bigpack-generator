@@ -20,6 +20,17 @@
 | `pack` | 按 4GiB 切分、生成 7z、`manifest.csv` 与 `SHA256SUMS` |
 | `status` | 汇总已下载、已处理、待下载、待浏览器与失败数 |
 
+## 新设备上手
+
+clone 后按序执行，任一步失败先解决再继续：
+
+1. 安装 uv 与 Python 3.12 以上
+2. `uv sync`：依赖连同 `bms-resource-scripts`（git 依赖）一并装好，无需同级目录
+3. 确认外部命令可用：`7z`（打包）、`flac`（HQ 化）、`agent-browser`（浏览器兑底，可选）；不在 PATH 时写配置文件 `[tools]` 段指定完整路径，格式见 README
+4. `pre-commit install`：安装提交钩子
+
+目录与外部命令不配置也能跑（默认 `~/BMSCharts` 布局，Windows 同构）；需要换位置时写配置文件或设 `BOFGEN_*` 环境变量，查找顺序与示例见 README。
+
 ## 命令
 
 提交前钩子与 `bms-resource-scripts` 同一套（ruff、format、ty、markdownlint、中文引号、混淆字符、提交信息）。钩子只检查不写入；本仓库不配置 CI。
