@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from dataclasses import dataclass
@@ -61,15 +62,22 @@ def latest_baseline_snapshot(paths: Paths) -> Path | None:
 
 
 def plan_updates(paths: Paths, baseline_path: Path) -> UpdatePlan:
-    """对比基准快照与最新冻结快照，产出修订编号集合。"""
+    """对比基准快照与最新冻结快照，产出修订编号集合。
+
+    只检出已打包（manifest 已记录）的作品：未打包的新登记归新一轮
+    type 1，基准中未揭示的占位是 FS 揭示，归 type 2。
+    """
     baseline_snapshot = load_snapshot(baseline_path)
     current = load_snapshot(paths.frozen_toml)
     baseline_by_no = {work.no: work for work in baseline_snapshot.works}
+    packed = _packed_nos(paths)
     reasons: dict[int, list[str]] = {}
     for work in current.revealed:
         old = baseline_by_no.get(work.no)
         if old is None or not old.is_revealed:
             continue  # 新登记作品归新一轮 type 1；基准中未揭示的占位是 FS 揭示，归 type 2
+        if work.no not in packed:
+            continue  # 从未打包的作品无“修订”可言
         why: list[str] = []
         if old.update != work.update:
             why.append(f"update 时间戳变化：{old.update or '空'} -> {work.update or '空'}")
@@ -82,6 +90,15 @@ def plan_updates(paths: Paths, baseline_path: Path) -> UpdatePlan:
     return UpdatePlan(
         baseline_date=baseline_snapshot.date, baseline_path=baseline_path, nos=sorted(reasons), reasons=reasons
     )
+
+
+def _packed_nos(paths: Paths) -> set[int]:
+    """既有清单里已打包的作品编号（与 pack 的增量轮排除集合同源）。"""
+    manifest = paths.packages_dir / "manifest.csv"
+    if not manifest.is_file():
+        return set()
+    with manifest.open("r", encoding="utf-8", newline="") as handle:
+        return {int(row["no"]) for row in csv.DictReader(handle) if row.get("no", "").strip().isdigit()}
 
 
 def dir_manifest(root: Path) -> dict[str, str]:
