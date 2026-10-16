@@ -253,6 +253,16 @@ def repack_targets(repack: list[str] | None, archives: list[Path]) -> set[str] |
     return set(requested)
 
 
+def frozen_date(paths: Paths, snapshot: Snapshot) -> str:
+    """归档日期取冻结快照日（口径：同组所有包一致），缺省回落实例化快照的日期。"""
+    if paths.freeze_json.is_file():
+        info = json.loads(paths.freeze_json.read_text(encoding="utf-8"))
+        date = str(info.get("date", ""))
+        if date:
+            return date
+    return snapshot.date
+
+
 def manifest_recorded_nos(paths: Paths) -> set[int]:
     """既有清单里已打包的作品编号（type 1 增量轮的排除集合）。"""
     return {int(row["no"]) for row in _read_manifest_rows(paths) if row.get("no", "").strip().isdigit()}
@@ -294,7 +304,8 @@ def pack(
         )
         return summary
     groups = split_works(entries, limit=limit)
-    archives = [paths.packages_dir / archive_name(paths.event, snapshot.date, pack_type, group) for group in groups]
+    date = frozen_date(paths, snapshot)
+    archives = [paths.packages_dir / archive_name(paths.event, date, pack_type, group) for group in groups]
     targets = repack_targets(repack, archives)
     LOGGER.info("切分结果：%s 个包（压缩前合计 %.2f GiB）", len(groups), total_bytes / GIB)
     for group, archive in zip(groups, archives, strict=True):
@@ -416,7 +427,8 @@ def pack_update(
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
     groups = split_works(entries, limit=limit)
-    archives = [paths.packages_dir / archive_name(paths.event, snapshot.date, 3, group) for group in groups]
+    date = frozen_date(paths, snapshot)
+    archives = [paths.packages_dir / archive_name(paths.event, date, 3, group) for group in groups]
     LOGGER.info("UPDATE 切分：%s 个包（变更合计 %.2f GiB）", len(groups), sum(entry.size for entry in entries) / GIB)
     for group, archive in zip(groups, archives, strict=True):
         LOGGER.info(
