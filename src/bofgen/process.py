@@ -60,21 +60,33 @@ def _extract_nested(cache_dir: Path, max_rounds: int = 3) -> None:
             return
         for archive in archives:
             unzip_file_to_cache_dir(archive, cache_dir)
+            _ensure_writable_dirs(cache_dir)
         for archive in archives:
             if archive.exists():
                 archive.unlink()
         move_out_files_in_folder_in_cache_dir(cache_dir)
 
 
+def _ensure_writable_dirs(root: Path) -> None:
+    """归档（常见于 RAR）会把只读权限位带进解压结果，补上当前用户写权限。"""
+    for path in (root, *root.rglob("*")):
+        if not path.stat().st_mode & 0o200:
+            path.chmod(path.stat().st_mode | 0o200)
+
+
 def _unpack_raws(paths: Paths, work: Work, raws: list[Path], target: Path | None = None) -> Path:
     cache_dir = paths.cache_dir / f"work-{work.no}"
     if cache_dir.exists():
+        # 上轮失败的残留可能含只读目录，先补权再清
+        _ensure_writable_dirs(cache_dir)
         shutil.rmtree(cache_dir)
     cache_dir.mkdir(parents=True)
     for raw in raws:
         unzip_file_to_cache_dir(raw, cache_dir)
+        _ensure_writable_dirs(cache_dir)
         move_out_files_in_folder_in_cache_dir(cache_dir)
         _extract_nested(cache_dir)
+    _ensure_writable_dirs(cache_dir)
     if target is None:
         target = paths.event_dir / str(work.no)
     target.mkdir(parents=True, exist_ok=True)
