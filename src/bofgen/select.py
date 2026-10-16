@@ -142,6 +142,7 @@ class Candidate:
     hq: int = 0
     lq: int = 0
     mirror: bool = False
+    chart: bool = False
 
     @property
     def rank(self) -> int:
@@ -167,6 +168,10 @@ class Candidate:
             self.lq = 1
         if _has_token(lowered, "lr2"):
             self.lq = 1
+        # 纯谱面主包：标签点明 BMS 且不含任何音视频信号；
+        # 音视频分体发布的作品里，谱面包没有音质分会被碾压，必须必选
+        if _has_token(lowered, "bms") and self.audio == 0 and self.video == 0:
+            self.chart = True
         if any(token in lowered for token in MIRROR_TOKENS):
             self.mirror = True
 
@@ -273,7 +278,19 @@ def select_work(work: Work, list_folder: Callable[[str], list[tuple[str, str]]] 
     if work.size_kb is not None and work.size_kb < LOW_SIZE_KB:
         reasons.append(f"声明大小仅 {work.size_kb:.0f} KB，疑似占位或残缺")
 
-    if len(candidates) == 1:
+    chart_packs = [c for c in active if c.chart]
+    if chart_packs:
+        picks = chart_packs[:]
+        rest_known = [c for c in active if not c.chart and (c.audio > 0 or c.video > 0)]
+        if rest_known:
+            best_audio = max((c for c in rest_known if c.audio > 0), key=lambda c: _role_key(c, "audio"), default=None)
+            best_video = max((c for c in rest_known if c.video > 0), key=lambda c: _role_key(c, "video"), default=None)
+            picks = _dedupe(picks + [c for c in (best_audio, best_video) if c is not None])
+            notes.append("音视频补充包与谱面主包合并")
+        notes.append(f"谱面主包必选：{'；'.join(c.label for c in chart_packs)}")
+        picked_urls = {c.url for c in picks}
+        fallbacks = [c for c in active + mirrors if c.url not in picked_urls]
+    elif len(candidates) == 1:
         picks = candidates[:]
         fallbacks = mirrors
     elif content_known:
