@@ -79,12 +79,15 @@ def plan_updates(paths: Paths, baseline_path: Path) -> UpdatePlan:
         if work.no not in packed:
             continue  # 从未打包的作品无“修订”可言
         why: list[str] = []
-        if old.update != work.update:
-            why.append(f"update 时间戳变化：{old.update or '空'} -> {work.update or '空'}")
+        # 内容信号：标题、链接与声明大小；update 时间戳单独刷新（登记描述
+        # 修正）不改变包内容，不作为修订依据（2026-10-17 实测 199 个
+        # touch-only 假阳性）。
         if old.title != work.title:
             why.append(f"标题变化：{old.title} -> {work.title}")
         if sorted(old.urls) != sorted(work.urls):
             why.append(f"链接集合变化（{len(old.urls)} -> {len(work.urls)}）")
+        if old.size_text != work.size_text:
+            why.append(f"声明大小变化：{old.size_text or '空'} -> {work.size_text or '空'}")
         if why:
             reasons[work.no] = why
     return UpdatePlan(
