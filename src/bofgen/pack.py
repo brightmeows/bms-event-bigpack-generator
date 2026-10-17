@@ -15,7 +15,7 @@ from .config import resolve_executable
 from .paths import Paths
 from .select import Selection, SelectionTable
 from .snapshot import Snapshot, Work
-from .update import UpdatePlan, changed_files, dir_manifest, load_baseline
+from .update import BASELINE_FILENAME, PLAN_FILENAME, UpdatePlan, changed_files, dir_manifest, load_baseline
 from .verify import WorkCheck, find_raw_files, find_work_dir, verify_work
 
 LOGGER = logging.getLogger("bofgen.pack")
@@ -423,6 +423,12 @@ def pack_update(
     只装处理前后发生变化的文件，目录结构沿用作品目录现状；
     门禁与清单、校验和均按追加口径，不触碰既有归档。
     """
+    plan_path = paths.staging / PLAN_FILENAME
+    baseline_path = paths.staging / BASELINE_FILENAME
+    missing_state = [path.name for path in (plan_path, baseline_path) if not path.is_file()]
+    if missing_state:
+        LOGGER.error("UPDATE 中间态缺失（%s）：先运行 update-plan 检出修订作品", "、".join(missing_state))
+        return {"planned": 0, "entries": 0, "missing": [], "unchanged": []}
     plan = UpdatePlan.load(paths)
     baseline = load_baseline(paths)
     entries, missing, unchanged, changed_by_no = _collect_update_entries(paths, snapshot, table, plan, baseline)
