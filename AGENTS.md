@@ -56,8 +56,12 @@ uv run ty check
 ## 诊断注意
 
 - `bms-resource-scripts` 是 git 依赖（branch main，`uv.lock` 锁定具体版本），任意机器 clone 后 `uv sync` 直接成功；跟进上游改动跑 `uv lock --upgrade`。
-- GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连。
+- GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连；配额受限是文件级的，换 IP/代理无效——重试秒结束且持续失败时等窗口重置（实测十余小时自愈），不盲目重跑。
 - MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；百度与蓝奏等仍建议手动取回。
+- `download` 与 `browser` 串行执行：并发跑会互相覆盖 `downloads.json` 丢状态；`browser` 全队列跑前确认 raw 里没有已打包作品的原始包——打包会清理 raw，而 `browser` 按 raw 是否存在跳过，会无谓重下已交付作品。
+- 执行顺序 `update-plan` 先于重解（`download --force` / `process --force-reunpack`）：它抓的 sha512 基准清单是重解前状态，重解后重跑即重抓，基准丢失就无法算差量。
+- FINAL STRIKER LIST 的作品表要用真浏览器渲染后提取（agent-browser），readable 抓取只回 headline，拿不到表。
+- 数据源仓库每小时自动抓取出 PR，禁 merge commit 需 squash 合并；数据未到位时可 `gh workflow run update-hourly.yml -R brightmeows/manbow-event-data` 手动触发。
 - `flac` 命令行编码器不支持 32 位浮点 WAV（format type 3），转换失败后保留原文件并记警告。
 - HQ 转换按目录逐层执行（`process` 会递归子目录，如 `keysounds/`），调用 `bms-resource-scripts` 的函数本身只处理单层。
 - 使用前确认外部命令存在：`7z`（打包）、`flac`（HQ 化）、`agent-browser`（兜底下载）。
