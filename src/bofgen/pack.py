@@ -119,16 +119,24 @@ def split_works(entries: list[WorkEntry], limit: int = DEFAULT_LIMIT) -> list[li
     return groups
 
 
-def archive_ranges(groups: list[list[WorkEntry]], global_max: int | None) -> list[tuple[int, int]]:
-    """包名起止编号：首包取集合实际最小；后续包接续前包 endno+1、endno 取包内实际最大；
-    末包 endno 兑底为快照全局最大编号（global_max 传 None 时用实际最大，如 UPDATE 的
-    修订散集）。“上一批 190、下一批固定 191 开始；边缘包固定到最大作品编号”。"""
+def archive_ranges(
+    groups: list[list[WorkEntry]], global_min: int | None, global_max: int | None
+) -> list[tuple[int, int]]:
+    """包名起止编号：首包兜底 global_min；后续包固定接续前包 endno+1（即使中间有洞）、
+    endno 取包内实际最大；末包兜底 global_max。传 None 的边缘用实际值
+    （如 UPDATE 修订散集的末端）。"上一批 190、下一批固定 191 开始；
+    边缘包固定到最大作品编号"。"""
     ranges: list[tuple[int, int]] = []
     prev_end: int | None = None
     for index, group in enumerate(groups):
         actual_min = min(entry.work.no for entry in group)
         actual_max = max(entry.work.no for entry in group)
-        start = actual_min if prev_end is None else prev_end + 1
+        if prev_end is not None:
+            start = prev_end + 1
+        elif global_min is not None:
+            start = global_min
+        else:
+            start = actual_min
         end = global_max if (index == len(groups) - 1 and global_max is not None) else actual_max
         ranges.append((start, end))
         prev_end = end
@@ -320,7 +328,7 @@ def pack(
         return summary
     groups = split_works(entries, limit=limit)
     date = frozen_date(paths, snapshot)
-    ranges = archive_ranges(groups, snapshot.max_no)
+    ranges = archive_ranges(groups, None, snapshot.max_no)
     archives = [paths.packages_dir / archive_name(paths.event, date, pack_type, start, end) for start, end in ranges]
     targets = repack_targets(repack, archives)
     LOGGER.info("切分结果：%s 个包（压缩前合计 %.2f GiB）", len(groups), total_bytes / GIB)
@@ -444,7 +452,7 @@ def pack_update(
                 shutil.copy2(source, destination)
     groups = split_works(entries, limit=limit)
     date = frozen_date(paths, snapshot)
-    ranges = archive_ranges(groups, None)
+    ranges = archive_ranges(groups, snapshot.min_no, None)
     archives = [paths.packages_dir / archive_name(paths.event, date, 3, start, end) for start, end in ranges]
     LOGGER.info("UPDATE 切分：%s 个包（变更合计 %.2f GiB）", len(groups), sum(entry.size for entry in entries) / GIB)
     for archive, group in zip(archives, groups, strict=True):

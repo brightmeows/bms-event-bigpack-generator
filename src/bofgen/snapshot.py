@@ -71,6 +71,10 @@ class Snapshot:
     def max_no(self) -> int:
         return max(work.no for work in self.works)
 
+    @property
+    def min_no(self) -> int:
+        return min(work.no for work in self.works)
+
 
 def load_snapshot(path: Path, date: str | None = None) -> Snapshot:
     with path.open("rb") as handle:
