@@ -7,7 +7,7 @@
 | `config` | 仓库外 TOML 配置文件加载（`--config` / `BOFGEN_CONFIG` / 平台配置目录）与外部命令值解析 |
 | `paths` | 路径解析（暂存、作品目录、输出目录），按环境变量 > 配置文件 > 默认布局取值 |
 | `snapshot` | 快照加载、FINAL STRIKER 占位识别、冻结与元信息（覆盖前按日期备份历史基准） |
-| `select` | 候选评分、镜像判定、歧义标记与人工覆写 |
+| `select` | 候选评分、镜像判定、歧义标记与人工覆写，歧义清单标注已交付作品 |
 | `listing` | GDrive 文件夹列举（gdown） |
 | `download` | 各来源下载、断点续传、状态与报告重建 |
 | `browser` | agent-browser 兜底下载（打开页面、点击下载控件、轮询落盘） |
@@ -20,7 +20,9 @@
 ## 契约
 
 - 状态文件写在暂存目录，字段与语义见 `docs/requirement-append.md`；报告（`failed.md`、`manual.md`、`manifest.csv`）由状态重建。
-- 冻结口径：已产出的归档与 `manifest.csv`、`SHA256SUMS` 旧行永不重写，`pack` 按追加模式只加本次包的行；`--type 1` 自动排除已打包编号，`--type 2` 由 `--only` 传 FS 编号集合，`--type 3` 读 `update-plan.json` 与 `update-baseline.json` 只装变更文件。
+- 冻结口径：已产出的归档与 `manifest.csv`、`SHA256SUMS` 旧行永不重写，`pack` 按追加模式只加本次包的行；`--type 1` 自动排除已打包编号
+  （与 UPDATE 检出共用 `update.packed_nos`），`--type 2` 由 `--only` 传 FS 编号集合，`--type 3` 读 `update-plan.json` 与
+  `update-baseline.json` 只装变更文件，中间态缺失时拒绝出包。
 - 外部边界只有三类：`bms-resource-scripts`（模块级导入，不复制其实现）、`agent-browser`（子进程 CLI）、`7z`/`flac`（外部命令）。新增外部依赖要同步 `pyproject.toml` 与 AGENTS.md 的诊断注意。
 - 业务常量集中在模块顶部（如 `verify` 的 WAV 头常量、`select` 的相似度阈值、`download` 的 slug 长度与报告行数、`cli` 的 `STATUS_SAMPLE_LIMIT`）；CLI 层不再定义业务常量。
 - 单作品失败隔离：`process` 与 `download` 的逐作品循环捕获异常并记录到结果对象，不中断整批。

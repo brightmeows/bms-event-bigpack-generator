@@ -49,6 +49,25 @@ uv run bofgen pack --type 3                         # 只装变更文件的 UPDA
 uv run bofgen status
 ```
 
+## 新机接续（已有大包续作）
+
+在另一台电脑上基于已交付大包继续产出下一批，接续件为输出目录的全部 `.7z`、
+`manifest.csv`、`SHA256SUMS`，加暂存目录的 `selection-overrides.json`
+（人工裁定含事实性知识，是唯一不可重建的状态，必须随迁）。步骤：
+
+1. clone 后 `uv sync`，配置 `[paths]` 与 `[tools]`
+2. 接续件放入对应目录：7z 与 manifest、SHA256SUMS 进大包输出目录，overrides 进暂存目录
+3. 重建作品目录：按包名日期与类型顺序解包到作品目录，主包在前、UPDATE 最后
+   （UPDATE 只装变更文件，覆盖同名目录且不表达改名，解完按编号检查并删除改名作品的旧目录）
+4. 重建快照：从 manbow-event-data 取打包时点 commit，导出 `events/<id>.toml` 与
+   `<id>.details.toml` 后 `bofgen snapshot --source/--details` 重放；`freeze.json`
+   的 sha256 可与该 commit 内容比对验证。基准快照无需手工造：下次 `snapshot`
+   刷新时自动备份本次冻结供 `update-plan` 缺省取用
+5. `uv run bofgen select` 沿用 overrides 后照常流水线；`pack --type 1` 自动排除
+   已打包编号，`update-plan` 检出新一轮修订
+
+验收口径见 `docs/requirement-append.md` 第八节。
+
 ## 目录与状态
 
 路径默认用 `~/BMSCharts` 布局（Windows 同构，即 `%USERPROFILE%\BMSCharts`），可用仓库外配置文件或环境变量覆盖，优先级为环境变量 > 配置文件。配置文件不进仓库，查找顺序：
