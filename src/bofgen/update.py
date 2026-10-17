@@ -70,7 +70,7 @@ def plan_updates(paths: Paths, baseline_path: Path) -> UpdatePlan:
     baseline_snapshot = load_snapshot(baseline_path)
     current = load_snapshot(paths.frozen_toml)
     baseline_by_no = {work.no: work for work in baseline_snapshot.works}
-    packed = _packed_nos(paths)
+    packed = packed_nos(paths)
     reasons: dict[int, list[str]] = {}
     for work in current.revealed:
         old = baseline_by_no.get(work.no)
@@ -95,8 +95,8 @@ def plan_updates(paths: Paths, baseline_path: Path) -> UpdatePlan:
     )
 
 
-def _packed_nos(paths: Paths) -> set[int]:
-    """既有清单里已打包的作品编号（与 pack 的增量轮排除集合同源）。"""
+def packed_nos(paths: Paths) -> set[int]:
+    """既有清单里已打包的作品编号（UPDATE 修订检出与 pack 增量排除共用）。"""
     manifest = paths.packages_dir / "manifest.csv"
     if not manifest.is_file():
         return set()

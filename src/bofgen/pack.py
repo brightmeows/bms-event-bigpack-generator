@@ -15,7 +15,7 @@ from .config import resolve_executable
 from .paths import Paths
 from .select import Selection, SelectionTable
 from .snapshot import Snapshot, Work
-from .update import BASELINE_FILENAME, PLAN_FILENAME, UpdatePlan, changed_files, dir_manifest, load_baseline
+from .update import BASELINE_FILENAME, PLAN_FILENAME, UpdatePlan, changed_files, dir_manifest, load_baseline, packed_nos
 from .verify import WorkCheck, find_raw_files, find_work_dir, verify_work
 
 LOGGER = logging.getLogger("bofgen.pack")
@@ -285,11 +285,6 @@ def frozen_date(paths: Paths, snapshot: Snapshot) -> str:
     return snapshot.date
 
 
-def manifest_recorded_nos(paths: Paths) -> set[int]:
-    """既有清单里已打包的作品编号（type 1 增量轮的排除集合）。"""
-    return {int(row["no"]) for row in _read_manifest_rows(paths) if row.get("no", "").strip().isdigit()}
-
-
 def pack(
     paths: Paths,
     snapshot: Snapshot,
@@ -304,7 +299,7 @@ def pack(
     if pack_type == UPDATE_PACK_TYPE:
         return pack_update(paths, snapshot, table, limit=limit, dry_run=dry_run)
     # 增量排除只服务自动增量轮；显式 --only（如合并重打）按用户集合全量打
-    skip_nos = manifest_recorded_nos(paths) if pack_type == 1 and only_nos is None else None
+    skip_nos = packed_nos(paths) if pack_type == 1 and only_nos is None else None
     if skip_nos:
         LOGGER.info("type %s 增量轮：排除已打包的 %s 个作品", pack_type, len(skip_nos))
     entries, not_ready, checks = collect_works(paths, snapshot, table, only_nos=only_nos, skip_nos=skip_nos)
