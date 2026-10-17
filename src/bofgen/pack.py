@@ -281,7 +281,8 @@ def pack(
 ) -> dict[str, object]:
     if pack_type == UPDATE_PACK_TYPE:
         return pack_update(paths, snapshot, table, limit=limit, dry_run=dry_run)
-    skip_nos = manifest_recorded_nos(paths) if pack_type == 1 else None
+    # 增量排除只服务自动增量轮；显式 --only（如合并重打）按用户集合全量打
+    skip_nos = manifest_recorded_nos(paths) if pack_type == 1 and only_nos is None else None
     if skip_nos:
         LOGGER.info("type %s 增量轮：排除已打包的 %s 个作品", pack_type, len(skip_nos))
     entries, not_ready, checks = collect_works(paths, snapshot, table, only_nos=only_nos, skip_nos=skip_nos)

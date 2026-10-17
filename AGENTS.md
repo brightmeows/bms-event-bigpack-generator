@@ -47,7 +47,7 @@ uv run ty check
 - 目录：默认 `~/BMSCharts/Cache/BOF22Packs/`（暂存）、`~/BMSCharts/Events/BOF22/`（作品）、`~/BMSCharts/Events/BOF22-Packages/`（输出）；可用仓库外配置文件或 `BOFGEN_*` 环境变量覆盖（优先级环境变量 > 配置文件 > 默认布局），配置文件查找与 `[tools]` 命令路径见 README。
 - 包名 `<event>-<date>-<type_order>-<type>-<startno>-<endno>.7z`；单包压缩前严格小于 4GiB；归档根直挂作品目录。
 - 取件规则：最高音质加最高画质自动判定，无法判定的歧义项列清单人工确认；覆写必须写 `reason`。
-- 打包类型与冻结口径：已产出的归档与清单、校验和永久冻结（含往轮 UPDATE 包）；新登记作品另起新一轮 type 1（区间接续），修订作品走 type 3 UPDATE 差量且每轮执行只产出一个本轮 UPDATE 包（触 4GiB 才拆）；每次执行前先同步最新数据并冻结快照。执行口径见 docs/requirement-append.md 第七节。
+- 打包类型与冻结口径：分包只按两条死线——类型（type 1/2/3 必拆）与单包 4GiB（触线才拆）；同类型跨批次合并重打（新日期包替换旧包，manifest/SHA256SUMS 同步清理），第一组交付包（20261011-*）永久冻结除外。每次执行前先同步最新数据并冻结快照。执行口径见 docs/requirement-append.md 第七节。
 - 失败门禁：任一作品下载、解压、命名或解析失败时拒绝打包；浮点 WAV 与源包损坏 WAV 保留原样、仅记警告（理由与判据见需求补充文档）。
 - 状态文件是唯一进度来源：`freeze.json`、`selection.csv`、`downloads.json`、`process.json`、`failed.md`、`manual.md`；报告由状态重建，不手工修补。
 - 复杂度豁免集中登记在 `pyproject.toml` 的 `[tool.ruff.lint.per-file-ignores]`，新增豁免必须写明理由。
