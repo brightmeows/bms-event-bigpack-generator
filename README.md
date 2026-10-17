@@ -35,11 +35,15 @@ uv run bofgen process
 uv run bofgen pack --type 1 --dry-run  # 先看切分（增量轮，自动排除已打包编号）
 uv run bofgen pack --type 1
 
-# 6. 后续组次（FS 揭示与修订作品的追加包；旧包冻结不变）
-uv run bofgen update-plan              # 检出修订作品并写 sha512 基准清单
-uv run bofgen pack --type 2 --only <FS 编号列表>   # FS 组单独成包
-uv run bofgen download --only <修订编号> && uv run bofgen process --only <修订编号> --force-reunpack
-uv run bofgen pack --type 3            # 只装变更文件的 UPDATE 差量包
+# 6. 后续组次（已交付包冻结不变；修订重解先行，UPDATE 最后打）
+uv run bofgen update-plan                          # 检出修订作品并写 sha512 基准清单（先于重解）
+uv run bofgen download --force --only <修订编号> && \
+  uv run bofgen process --only <修订编号> --force-reunpack
+uv run bofgen download --only <新作品编号> && uv run bofgen process --only <新作品编号>
+uv run bofgen pack --type 2 --only <FS 编号列表>    # 新 FS 组
+uv run bofgen pack --type 1 --only <新作品编号>     # 或省略 --only 自动增量排除
+# 从 update-plan.json 剔除已随类型包交付的修订编号后：
+uv run bofgen pack --type 3                         # 只装变更文件的 UPDATE 差量包
 
 # 进度
 uv run bofgen status
