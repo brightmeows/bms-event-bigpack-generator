@@ -32,7 +32,7 @@ from .process import (
 )
 from .select import SelectionTable, apply_overrides, build_table, write_ambiguous_md, write_csv
 from .snapshot import Snapshot, freeze, load_snapshot
-from .update import latest_baseline_snapshot, plan_updates, write_baseline
+from .update import latest_baseline_snapshot, packed_nos, plan_updates, write_baseline
 from .verify import find_raw_files, find_work_dir
 
 LOGGER = logging.getLogger("bofgen")
@@ -86,7 +86,7 @@ def cmd_select(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     _snapshot, table = _load_table(paths)
     write_csv(table, paths.selection_csv)
-    write_ambiguous_md(table, paths.ambiguous_md)
+    write_ambiguous_md(table, paths.ambiguous_md, packed_nos=packed_nos(paths))
     LOGGER.info("取件决策表：%s", paths.selection_csv)
     LOGGER.info("作品数 %s，歧义 %s 项：%s", len(table.selections), len(table.ambiguous), paths.ambiguous_md)
     for item in table.ambiguous:

@@ -441,13 +441,15 @@ def write_csv(table: SelectionTable, path: Path) -> None:
             )
 
 
-def write_ambiguous_md(table: SelectionTable, path: Path) -> None:
+def write_ambiguous_md(table: SelectionTable, path: Path, packed_nos: set[int] | None = None) -> None:
     lines: list[str] = ["# 取件歧义清单", ""]
     if not table.ambiguous:
         lines.append("无歧义项。")
     for item in table.ambiguous:
         work = item.work
-        lines.append(f"## No.{work.no} {work.title} [{work.artist}]")
+        delivered = packed_nos is not None and work.no in packed_nos
+        title = f"## No.{work.no} {work.title} [{work.artist}]"
+        lines.append(title + ("（已交付，无需处理）" if delivered else ""))
         lines.append("")
         lines.append(f"- 团队：{work.team}")
         lines.append(f"- 声明大小：{work.size_text}")
