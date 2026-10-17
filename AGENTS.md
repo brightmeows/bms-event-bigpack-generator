@@ -60,6 +60,7 @@ uv run ty check
 - MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；百度与蓝奏等仍建议手动取回。
 - `download` 与 `browser` 串行执行：并发跑会互相覆盖 `downloads.json` 丢状态；`browser` 全队列跑前确认 raw 里没有已打包作品的原始包——打包会清理 raw，而 `browser` 按 raw 是否存在跳过，会无谓重下已交付作品。
 - 执行顺序 `update-plan` 先于重解（`download --force` / `process --force-reunpack`）：它抓的 sha512 基准清单是重解前状态，重解后重跑即重抓，基准丢失就无法算差量。
+- 从归档解出基准做 sha512 差量比对时，清单根必须取解包出的作品子目录（相对路径与当前清单键对齐）；直接用解包根会让目录名前缀导致键全部错位，把整个作品误判为变更（2026-10-17 实测 30 个作品 2.75 GiB 假差量，真差量仅 15 个 0.38 GiB）。
 - FINAL STRIKER LIST 的作品表要用真浏览器渲染后提取（agent-browser），readable 抓取只回 headline，拿不到表。
 - 数据源仓库每小时自动抓取出 PR，禁 merge commit 需 squash 合并；数据未到位时可 `gh workflow run update-hourly.yml -R brightmeows/manbow-event-data` 手动触发。
 - `flac` 命令行编码器不支持 32 位浮点 WAV（format type 3），转换失败后保留原文件并记警告。
