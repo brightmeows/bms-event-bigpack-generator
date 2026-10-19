@@ -20,6 +20,7 @@ from .verify import find_work_dir
 
 PLAN_FILENAME = "update-plan.json"
 BASELINE_FILENAME = "update-baseline.json"
+SNAPSHOT_DATE_LEN = 8
 
 
 @dataclass
@@ -61,13 +62,19 @@ def latest_baseline_snapshot(paths: Paths) -> Path | None:
     return candidates[-1] if candidates else None
 
 
+def baseline_date(path: Path) -> str:
+    """从 ``snapshot-<id>-<YYYYMMDD>.toml`` 取基准日期；文件名不含日期时返回空串。"""
+    suffix = path.stem.rsplit("-", 1)[-1]
+    return suffix if len(suffix) == SNAPSHOT_DATE_LEN and suffix.isdigit() else ""
+
+
 def plan_updates(paths: Paths, baseline_path: Path) -> UpdatePlan:
     """对比基准快照与最新冻结快照，产出修订编号集合。
 
     只检出已打包（manifest 已记录）的作品：未打包的新登记归新一轮
     type 1，基准中未揭示的占位是 FS 揭示，归 type 2。
     """
-    baseline_snapshot = load_snapshot(baseline_path)
+    baseline_snapshot = load_snapshot(baseline_path, date=baseline_date(baseline_path) or None)
     current = load_snapshot(paths.frozen_toml)
     baseline_by_no = {work.no: work for work in baseline_snapshot.works}
     packed = packed_nos(paths)
