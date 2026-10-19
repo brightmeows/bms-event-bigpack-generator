@@ -34,6 +34,7 @@ KIND_RANK: dict[str, int] = {
 }
 
 HOST_PATTERNS: list[tuple[str, str]] = [
+    ("drive.google.com/drive/u/", "gdrive_folder"),
     ("drive.google.com/drive/folders", "gdrive_folder"),
     ("drive.google.com/file", "gdrive_file"),
     ("drive.google.com/uc", "gdrive_file"),
@@ -44,6 +45,7 @@ HOST_PATTERNS: list[tuple[str, str]] = [
     ("mega.nz", "mega"),
     ("mediafire.com", "mediafire"),
     ("pan.baidu.com", "baidu"),
+    ("lanzn.com", "lanzou"),
     ("lanzou", "lanzou"),
 ]
 
@@ -357,6 +359,7 @@ def select_work(work: Work, list_folder: Callable[[str], list[tuple[str, str]]] 
 class SelectionTable:
     date: str
     selections: list[Selection]
+    skipped: set[int] = field(default_factory=set)
 
     @property
     def ambiguous(self) -> list[Selection]:
@@ -373,7 +376,8 @@ def build_table(
 def apply_overrides(table: SelectionTable, overrides: dict[str, object]) -> SelectionTable:
     """按人工覆写结果替换指定作品的取件选择，并清除歧义标记。
 
-    覆写值是 URL 列表，或形如 `{"picks": [...], "reason": "..."}` 的对象。
+    覆写值是 URL 列表，或形如 `{"picks": [...], "reason": "..."}` 的对象；
+    `{"skip": true, "reason": "..."}` 表示整条排除（测试作、失格作等）。
     """
     by_no = {item.work.no: item for item in table.selections}
     for no_str, value in overrides.items():
@@ -382,6 +386,10 @@ def apply_overrides(table: SelectionTable, overrides: dict[str, object]) -> Sele
         if item is None:
             continue
         if isinstance(value, dict):
+            if value.get("skip"):
+                table.selections = [entry for entry in table.selections if entry.work.no != no]
+                table.skipped.add(no)
+                continue
             urls = [str(item) for item in value.get("picks", [])]
             reason = str(value.get("reason", ""))
         elif isinstance(value, list):

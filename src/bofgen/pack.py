@@ -69,6 +69,8 @@ def collect_works(
     not_ready: list[int] = []
     checks: dict[int, WorkCheck] = {}
     for work in snapshot.revealed:
+        if work.no in table.skipped:
+            continue
         if only_nos is not None and work.no not in only_nos:
             continue
         if skip_nos is not None and work.no in skip_nos:

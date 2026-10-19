@@ -82,6 +82,14 @@ def _load_table(paths: Paths) -> tuple[Snapshot, SelectionTable]:
     return snapshot, table
 
 
+def _skipped_nos(paths: Paths) -> set[int]:
+    """覆写文件里标记 skip 的作品编号；未配置时为空。"""
+    if not paths.selection_overrides.is_file():
+        return set()
+    overrides = json.loads(paths.selection_overrides.read_text(encoding="utf-8"))
+    return {int(no) for no, value in overrides.items() if isinstance(value, dict) and value.get("skip")}
+
+
 def cmd_select(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     _snapshot, table = _load_table(paths)
@@ -154,6 +162,9 @@ def _prior_works(paths: Paths) -> dict[str, object]:
 def cmd_process(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot = load_snapshot(paths.frozen_toml)
+    skipped = _skipped_nos(paths)
+    if skipped:
+        snapshot.works = [work for work in snapshot.works if work.no not in skipped]
     only = {int(token) for token in args.only.split(",")} if args.only else None
     if only is not None:
         snapshot = Snapshot(date=snapshot.date, source_path=snapshot.source_path, works=snapshot.works)
@@ -188,7 +199,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     processed_works = processed_raw if isinstance(processed_raw, dict) else {}
     pending_download: list[int] = []
     downloaded: list[int] = []
-    for work in snapshot.revealed:
+    skipped = _skipped_nos(paths)
+    active = [work for work in snapshot.revealed if work.no not in skipped]
+    for work in active:
         if (
             find_raw_files(paths.raw_dir, work.no)
             or find_raw_files(paths.manual_dir, work.no)
@@ -208,7 +221,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     browser = [int(no) for no, value in works_state.items() if isinstance(value, dict) and value.get("browser")]
     LOGGER.info(
         "作品 %s：已下载/已处理 %s，待下载 %s，已处理 %s，处理失败 %s，待浏览器 %s",
-        len(snapshot.revealed),
+        len(active),
         len(downloaded),
         len(pending_download),
         len(processed_ok),
