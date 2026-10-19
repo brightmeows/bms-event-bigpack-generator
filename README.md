@@ -23,6 +23,7 @@ uv run bofgen snapshot --source ~/Codes/manbow-event-data/events/152.toml \
 # 2. 生成取件决策表与歧义清单
 uv run bofgen select
 # 人工确认歧义项后，写入暂存目录的 selection-overrides.json
+# （picks 指定取件；skip=true 整条排除，如测试作）
 
 # 3. 下载（GDrive/Dropbox/MediaFire/直连自动；受限来源进手动队列）
 uv run bofgen download            # 可加 --only 1,2,3 / --force
@@ -41,7 +42,8 @@ uv run bofgen download --force --only <修订编号> && \
   uv run bofgen process --only <修订编号> --force-reunpack
 uv run bofgen download --only <新作品编号> && uv run bofgen process --only <新作品编号>
 uv run bofgen pack --type 2 --only <FS 编号列表>    # 新 FS 组
-uv run bofgen pack --type 1 --only <新作品编号>     # 或省略 --only 自动增量排除
+uv run bofgen pack --type 1 --only <该类型全集编号>  # 合并重打；旧包与旧 manifest/SHA 行按第七节清理
+# 或省略 --only：只打未打包的增量，不合并旧包
 # 从 update-plan.json 剔除已随类型包交付的修订编号后：
 uv run bofgen pack --type 3                         # 只装变更文件的 UPDATE 差量包
 
@@ -99,7 +101,7 @@ seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
 
 - `snapshot-152.toml`、`freeze.json`：冻结快照与元信息
 - `selection.csv`、`ambiguous.md`：取件决策表与歧义清单
-- `selection-overrides.json`：人工覆写（`{"编号": {"picks": ["url"], "reason": "..."}}`）
+- `selection-overrides.json`：人工覆写（`{"编号": {"picks": ["url"], "reason": "..."}}`；`{"编号": {"skip": true, "reason": "..."}}` 表示整条排除，不进取件表、下载、处理与包）
 - `downloads.json`：下载状态
 - `failed.md`、`manual.md`：下载失败与需人工下载清单
 - `process.json`、`processing-failed.md`：处理与校验状态

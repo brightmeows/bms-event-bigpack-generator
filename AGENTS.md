@@ -57,7 +57,7 @@ uv run ty check
 
 - `bms-resource-scripts` 是 git 依赖（branch main，`uv.lock` 锁定具体版本），任意机器 clone 后 `uv sync` 直接成功；跟进上游改动跑 `uv lock --upgrade`。
 - GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连；配额受限是文件级的，换 IP/代理无效——重试秒结束且持续失败时等窗口重置（实测十余小时自愈），不盲目重跑。
-- MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；百度与蓝奏等仍建议手动取回。
+- MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；匿名配额耗尽时页面报 Transfer quota exceeded，换代理出口可继续。百度与蓝奏等仍建议手动取回。
 - `download` 与 `browser` 串行执行：并发跑会互相覆盖 `downloads.json` 丢状态；`browser` 全队列跑前确认 raw 里没有已打包作品的原始包——打包会清理 raw，而 `browser` 按 raw 是否存在跳过，会无谓重下已交付作品。
 - 执行顺序 `update-plan` 先于重解（`download --force` / `process --force-reunpack`）：它抓的 sha512 基准清单是重解前状态，重解后重跑即重抓，基准丢失就无法算差量。
 - 三类型打包顺序：修订重解先行 → 类型包（`pack --type 1/2`）→ `pack --type 3` 最后；UPDATE 打包前从计划中剔除已随本批类型包交付的修订（重解先于类型打包即视为已交付，否则重复装包）。
