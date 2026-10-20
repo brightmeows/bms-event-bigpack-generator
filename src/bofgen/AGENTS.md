@@ -25,6 +25,7 @@
   目标归档名命中历史清单时拒绝出包。`--type 1` 自动排除已打包编号
   （与 UPDATE 检出共用 `update.packed_nos`），`--type 2` 由 `--only` 传 FS 编号集合，`--type 3` 读 `update-plan.json` 与
   `update-baseline.json` 只装变更文件，中间态缺失时拒绝出包。
+- 包名区间：type 1 首包接续第一组末端（当前 197），type 2 首包 001；后续接续前包 end+1，末包到快照全局最大；历史层保留原名。
 - 覆写对象支持 `{"skip": true, "reason": "..."}`：`select` 将其移出取件表与歧义清单，`download`、`process`、`pack` 一致跳过，被排除作品不进归档与 manifest。
 - 外部边界只有三类：`bms-resource-scripts`（模块级导入，不复制其实现）、`agent-browser`（子进程 CLI）、`7z`/`flac`（外部命令）。新增外部依赖要同步 `pyproject.toml` 与 AGENTS.md 的诊断注意。
 - 业务常量集中在模块顶部（如 `verify` 的 WAV 头常量、`select` 的相似度阈值、`download` 的 slug 长度与报告行数、`cli` 的 `STATUS_SAMPLE_LIMIT`）；CLI 层不再定义业务常量。
