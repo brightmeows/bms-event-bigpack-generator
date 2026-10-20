@@ -402,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.verbose)
     try:
         return int(args.func(args))
-    except ConfigError as exc:
+    except (ConfigError, FileNotFoundError, TypeError, ValueError) as exc:
         LOGGER.error("%s", exc)
         return 2
 

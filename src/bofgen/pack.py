@@ -33,6 +33,7 @@ TYPE_REGISTRY: dict[int, str] = {
 UPDATE_PACK_TYPE = 3
 
 UPDATE_BUILD_DIRNAME = "update-build"
+HISTORICAL_FILENAME = "historical-archives.json"
 
 
 @dataclass
@@ -207,6 +208,79 @@ def _read_manifest_rows(paths: Paths) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def load_historical_archives(paths: Paths) -> dict[str, str]:
+    """读取用户确认过的历史归档清单：归档名 -> SHA-256。
+
+    打包前必须先向用户确认哪些归档属于历史归档，并写入输出目录的
+    ``historical-archives.json``；缺失或格式无效时拒绝出包。
+    """
+    path = paths.packages_dir / HISTORICAL_FILENAME
+    if not path.is_file():
+        msg = f"缺少历史归档清单 {path}：先列出归档并向用户确认，写入清单后再出包"
+        raise FileNotFoundError(msg)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    archives = data.get("archives")
+    if not isinstance(archives, list):
+        msg = f"历史归档清单格式错误：{path} 的 archives 必须是列表"
+        raise TypeError(msg)
+    result: dict[str, str] = {}
+    for item in archives:
+        if not isinstance(item, dict):
+            msg = f"历史归档清单格式错误：{path} 的 archives 项必须是对象"
+            raise TypeError(msg)
+        name = str(item.get("name", "")).strip()
+        digest = str(item.get("sha256", "")).strip()
+        if not name or not digest:
+            msg = f"历史归档清单格式错误：{path} 的归档名与 SHA-256 不能为空"
+            raise ValueError(msg)
+        if name in result:
+            msg = f"历史归档清单重复：{name}"
+            raise ValueError(msg)
+        result[name] = digest
+    return result
+
+
+def archive_names(paths: Paths) -> set[str]:
+    """manifest 与 SHA256SUMS 里登记的全部归档名。"""
+    names = {row.get("archive", "") for row in _read_manifest_rows(paths) if row.get("archive")}
+    sums = paths.packages_dir / "SHA256SUMS"
+    if sums.is_file():
+        for line in sums.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            _, _, name = line.partition("  ")
+            if name:
+                names.add(name)
+    return names
+
+
+def missing_archive_files(paths: Paths) -> list[str]:
+    """manifest/SHA 引用的归档是否都在输出目录。"""
+    return sorted(name for name in archive_names(paths) if not (paths.packages_dir / name).is_file())
+
+
+def assert_archives_present(paths: Paths) -> dict[str, str]:
+    """出包前硬校验：历史清单存在，且清单与 manifest/SHA 引用的归档都在。"""
+    historical = load_historical_archives(paths)
+    missing = missing_archive_files(paths)
+    missing_historical = sorted(name for name in historical if not (paths.packages_dir / name).is_file())
+    all_missing = sorted(set(missing) | set(missing_historical))
+    if all_missing:
+        msg = f"归档缺失，按历史归档保留口径拒绝出包：{all_missing}"
+        LOGGER.error(msg)
+        raise FileNotFoundError(msg)
+    return historical
+
+
+def assert_targets_not_historical(archives: list[Path], historical: dict[str, str]) -> None:
+    """本次目标归档名不得命中历史清单；历史归档不覆盖。"""
+    collisions = sorted({archive.name for archive in archives} & set(historical))
+    if collisions:
+        msg = f"目标归档命中历史清单，拒绝覆盖：{collisions}"
+        LOGGER.error(msg)
+        raise FileNotFoundError(msg)
+
+
 def _merge_manifest_rows(paths: Paths, new_rows: list[list[str | int]]) -> None:
     """追加模式：保留其它归档的既有行，替换本次归档的行（冻结口径下旧包行永不变）。"""
     names = {row[0] for row in new_rows}
@@ -299,7 +373,9 @@ def pack(
     only_nos: set[int] | None = None,
 ) -> dict[str, object]:
     if pack_type == UPDATE_PACK_TYPE:
-        return pack_update(paths, snapshot, table, limit=limit, dry_run=dry_run)
+        historical = assert_archives_present(paths)
+        return pack_update(paths, snapshot, table, limit=limit, dry_run=dry_run, historical=historical)
+    historical = assert_archives_present(paths)
     # 增量排除只服务自动增量轮；显式 --only（如合并重打）按用户集合全量打
     skip_nos = packed_nos(paths) if pack_type == 1 and only_nos is None else None
     if skip_nos:
@@ -327,6 +403,7 @@ def pack(
     date = frozen_date(paths, snapshot)
     ranges = archive_ranges(groups, None, snapshot.max_no)
     archives = [paths.packages_dir / archive_name(paths.event, date, pack_type, start, end) for start, end in ranges]
+    assert_targets_not_historical(archives, historical)
     targets = repack_targets(repack, archives)
     LOGGER.info("切分结果：%s 个包（压缩前合计 %.2f GiB）", len(groups), total_bytes / GIB)
     for (start, end), group, archive in zip(ranges, groups, archives, strict=True):
@@ -414,12 +491,15 @@ def pack_update(
     table: SelectionTable,
     limit: int = DEFAULT_LIMIT,
     dry_run: bool = False,
+    historical: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """type 3 UPDATE：按基准清单差量打包修订作品。
 
     只装处理前后发生变化的文件，目录结构沿用作品目录现状；
     门禁与清单、校验和均按追加口径，不触碰既有归档。
     """
+    if historical is None:
+        historical = assert_archives_present(paths)
     plan_path = paths.staging / PLAN_FILENAME
     baseline_path = paths.staging / BASELINE_FILENAME
     missing_state = [path.name for path in (plan_path, baseline_path) if not path.is_file()]
@@ -457,6 +537,7 @@ def pack_update(
     date = frozen_date(paths, snapshot)
     ranges = archive_ranges(groups, snapshot.min_no, None)
     archives = [paths.packages_dir / archive_name(paths.event, date, 3, start, end) for start, end in ranges]
+    assert_targets_not_historical(archives, historical)
     LOGGER.info("UPDATE 切分：%s 个包（变更合计 %.2f GiB）", len(groups), sum(entry.size for entry in entries) / GIB)
     for archive, group in zip(archives, groups, strict=True):
         LOGGER.info(
