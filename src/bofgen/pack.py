@@ -216,6 +216,8 @@ def load_historical_archives(paths: Paths) -> dict[str, str]:
 
     打包前必须先向用户确认哪些归档属于历史归档，并写入输出目录的
     ``historical-archives.json``；缺失或格式无效时拒绝出包。
+    条目可带 ``migrated: true`` 表示该归档已迁出本机（如网盘），
+    不要求本机存在（见 :func:`load_migrated_archives`）。
     """
     path = paths.packages_dir / HISTORICAL_FILENAME
     if not path.is_file():
@@ -241,6 +243,26 @@ def load_historical_archives(paths: Paths) -> dict[str, str]:
             raise ValueError(msg)
         result[name] = digest
     return result
+
+
+def load_migrated_archives(paths: Paths) -> set[str]:
+    """已迁出本机的历史归档名（条目 ``migrated: true``）。
+
+    迁出归档（如已上传网盘后本机删除）不参与存在性校验；
+    名字仍进历史清单，防止新归档撞名覆盖。
+    """
+    path = paths.packages_dir / HISTORICAL_FILENAME
+    if not path.is_file():
+        return set()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    archives = data.get("archives")
+    if not isinstance(archives, list):
+        return set()
+    return {
+        str(item.get("name", ""))
+        for item in archives
+        if isinstance(item, dict) and item.get("migrated") is True and str(item.get("name", "")).strip()
+    }
 
 
 def archive_names(paths: Paths) -> set[str]:
@@ -281,11 +303,15 @@ def type1_sequence_start(paths: Paths) -> int:
 
 
 def assert_archives_present(paths: Paths) -> dict[str, str]:
-    """出包前硬校验：历史清单存在，且清单与 manifest/SHA 引用的归档都在。"""
+    """出包前硬校验：历史清单存在，且清单与 manifest/SHA 引用的归档都在。
+
+    已迁出（``migrated``）的归档不要求本机存在。
+    """
     historical = load_historical_archives(paths)
+    migrated = load_migrated_archives(paths)
     missing = missing_archive_files(paths)
     missing_historical = sorted(name for name in historical if not (paths.packages_dir / name).is_file())
-    all_missing = sorted(set(missing) | set(missing_historical))
+    all_missing = sorted((set(missing) | set(missing_historical)) - migrated)
     if all_missing:
         msg = f"归档缺失，按历史归档保留口径拒绝出包：{all_missing}"
         LOGGER.error(msg)

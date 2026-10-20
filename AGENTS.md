@@ -52,7 +52,7 @@ uv run ty check
   历史归档一律保留，任何已交付归档都不删除、不覆盖；同类型新批次以当前日期生成全集包并追加
   `manifest.csv`、`SHA256SUMS` 行，不清理旧行。第一组交付包（20261011-*）同样永久保留。
   每次执行前先同步最新数据并冻结快照。执行口径见 docs/requirement-append.md 第七节与第十节。
-- 打包前确认：每次 `pack` 前先列出输出目录现有归档，向用户确认哪些属于历史归档，写入输出目录的 `historical-archives.json`；`pack` 校验清单与 manifest/SHA 引用的归档，缺失或目标命中历史清单时拒绝出包。
+- 打包前确认：每次 `pack` 前先列出输出目录现有归档，向用户确认哪些属于历史归档，写入输出目录的 `historical-archives.json`；已上传网盘的归档在条目标 `migrated: true` 后可从本机删除，`pack` 对其不要求本机存在；`pack` 校验清单与 manifest/SHA 引用的非 migrated 归档，缺失或目标命中历史清单时拒绝出包。
 - 失败门禁：任一作品下载、解压、命名或解析失败时拒绝打包；浮点 WAV 与源包损坏 WAV 保留原样、仅记警告（理由与判据见需求补充文档）。
 - 状态文件是唯一进度来源：`freeze.json`、`selection.csv`、`downloads.json`、`process.json`、`failed.md`、`manual.md`；报告由状态重建，不手工修补。
 - 复杂度豁免集中登记在 `pyproject.toml` 的 `[tool.ruff.lint.per-file-ignores]`，新增豁免必须写明理由。
