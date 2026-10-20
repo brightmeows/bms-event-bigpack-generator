@@ -20,7 +20,9 @@
 ## 契约
 
 - 状态文件写在暂存目录，字段与语义见 `docs/requirement-append.md`；报告（`failed.md`、`manual.md`、`manifest.csv`）由状态重建。
-- 冻结口径：已产出的归档与 `manifest.csv`、`SHA256SUMS` 旧行永不重写，`pack` 按追加模式只加本次包的行；`--type 1` 自动排除已打包编号
+- 冻结口径：已产出的归档与 `manifest.csv`、`SHA256SUMS` 旧行永不重写，`pack` 按追加模式只加本次包的行；历史归档一律保留，不删除、不覆盖。
+  `pack` 启动时要求输出目录 `historical-archives.json`（用户确认的历史归档名与 SHA-256），校验清单与 manifest/SHA 引用的归档存在；
+  目标归档名命中历史清单时拒绝出包。`--type 1` 自动排除已打包编号
   （与 UPDATE 检出共用 `update.packed_nos`），`--type 2` 由 `--only` 传 FS 编号集合，`--type 3` 读 `update-plan.json` 与
   `update-baseline.json` 只装变更文件，中间态缺失时拒绝出包。
 - 覆写对象支持 `{"skip": true, "reason": "..."}`：`select` 将其移出取件表与歧义清单，`download`、`process`、`pack` 一致跳过，被排除作品不进归档与 manifest。

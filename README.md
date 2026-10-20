@@ -33,6 +33,7 @@ uv run bofgen browser --save-state  # 用 agent-browser 处理 OneDrive 等
 uv run bofgen process
 
 # 5. 打包（存在未就绪或校验失败的作品时拒绝打包）
+# 打包前先列出输出目录现有归档，向用户确认哪些是历史归档，写入 historical-archives.json
 uv run bofgen pack --type 1 --dry-run  # 先看切分（增量轮，自动排除已打包编号）
 uv run bofgen pack --type 1
 
@@ -42,7 +43,7 @@ uv run bofgen download --force --only <修订编号> && \
   uv run bofgen process --only <修订编号> --force-reunpack
 uv run bofgen download --only <新作品编号> && uv run bofgen process --only <新作品编号>
 uv run bofgen pack --type 2 --only <FS 编号列表>    # 新 FS 组
-uv run bofgen pack --type 1 --only <该类型全集编号>  # 合并重打；旧包与旧 manifest/SHA 行按第七节清理
+uv run bofgen pack --type 1 --only <该类型全集编号>  # 重打该类型全集；旧包保留，manifest/SHA 追加
 # 或省略 --only：只打未打包的增量，不合并旧包
 # 从 update-plan.json 剔除已随类型包交付的修订编号后：
 uv run bofgen pack --type 3                         # 只装变更文件的 UPDATE 差量包
@@ -54,11 +55,11 @@ uv run bofgen status
 ## 新机接续（已有大包续作）
 
 在另一台电脑上基于已交付大包继续产出下一批，接续件为输出目录的全部 `.7z`、
-`manifest.csv`、`SHA256SUMS`，加暂存目录的 `selection-overrides.json`
+`manifest.csv`、`SHA256SUMS`、`historical-archives.json`，加暂存目录的 `selection-overrides.json`
 （人工裁定含事实性知识，是唯一不可重建的状态，必须随迁）。步骤：
 
 1. clone 后 `uv sync`，配置 `[paths]` 与 `[tools]`
-2. 接续件放入对应目录：7z 与 manifest、SHA256SUMS 进大包输出目录，overrides 进暂存目录
+2. 接续件放入对应目录：7z、manifest、SHA256SUMS、historical-archives.json 进大包输出目录，overrides 进暂存目录
 3. 重建作品目录：按包名日期与类型顺序解包到作品目录，主包在前、UPDATE 最后
    （UPDATE 只装变更文件，覆盖同名目录且不表达改名，解完按编号检查并删除改名作品的旧目录）
 4. 重建快照：从 manbow-event-data 取打包时点 commit，导出 `events/<id>.toml` 与
@@ -107,10 +108,11 @@ seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
 - `process.json`、`processing-failed.md`：处理与校验状态
 - `manual/`：手动补件目录，文件名以 `<编号>` 开头
 
-输出目录中的 `manifest.csv` 记录每个作品的取件链接与大小，`SHA256SUMS` 记录每个归档的 SHA-256。
+输出目录中的 `manifest.csv` 记录每个作品的取件链接与大小，`SHA256SUMS` 记录每个归档的 SHA-256；`historical-archives.json` 记录用户确认的历史归档清单与 SHA-256。
 
 ## 约定
 
+- 历史归档一律保留：任何已交付归档不删除、不覆盖；每次 `pack` 前先向用户确认历史归档并写入 `historical-archives.json`，`pack` 校验清单与 manifest/SHA 引用的归档。
 - 归档根直挂作品目录，作品目录名为 `<编号>. <标题> [<艺术家>]`（由 BMS 文件内容生成）
 - 单包压缩前大小严格小于 4GiB（默认），单作品自身超限时独占一包
 - 包名格式 `<event>-<date>-<type_order>-<type>-<startno>-<endno>.7z`
