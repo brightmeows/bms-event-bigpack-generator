@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import logging
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -34,6 +35,9 @@ UPDATE_PACK_TYPE = 3
 
 UPDATE_BUILD_DIRNAME = "update-build"
 HISTORICAL_FILENAME = "historical-archives.json"
+ARCHIVE_NAME_RE = re.compile(
+    r"^(?P<event>.+?)-(?P<date>\d{8})-(?P<order>\d)-(?P<type>[A-Z-]+)-(?P<start>\d{3})-(?P<end>\d{3})\.7z$"
+)
 
 
 @dataclass
@@ -125,10 +129,9 @@ def split_works(entries: list[WorkEntry], limit: int = DEFAULT_LIMIT) -> list[li
 def archive_ranges(
     groups: list[list[WorkEntry]], global_min: int | None, global_max: int | None
 ) -> list[tuple[int, int]]:
-    """包名起止编号：首包兜底 global_min；后续包固定接续前包 endno+1（即使中间有洞）、
-    endno 取包内实际最大；末包兜底 global_max。传 None 的边缘用实际值
-    （如 UPDATE 修订散集的末端）。"上一批 190、下一批固定 191 开始；
-    边缘包固定到最大作品编号"。"""
+    """包名起止编号：首包从 global_min 起（type 1 接续第一组末端，type 2 为 001，
+    UPDATE 为 001）；后续包固定接续前包 endno+1（即使中间有洞）、endno 取包内实际最大；
+    末包兜底 global_max。传 None 的边缘用实际值（如 UPDATE 修订散集的末端）。"""
     ranges: list[tuple[int, int]] = []
     prev_end: int | None = None
     for index, group in enumerate(groups):
@@ -257,6 +260,24 @@ def archive_names(paths: Paths) -> set[str]:
 def missing_archive_files(paths: Paths) -> list[str]:
     """manifest/SHA 引用的归档是否都在输出目录。"""
     return sorted(name for name in archive_names(paths) if not (paths.packages_dir / name).is_file())
+
+
+def type1_sequence_start(paths: Paths) -> int:
+    """type 1 首包起点：接续已冻结第一组的末端；没有更早的 type 1 归档时从 001 起。
+
+    取最早日期的 type 1 归档组作为第一组，返回其最大 endno + 1。当前 BOF22 第一组为
+    20261011 的 001-196，因此当前层 type 1 从 197 起。"""
+    ends_by_date: dict[str, int] = {}
+    for name in archive_names(paths):
+        match = ARCHIVE_NAME_RE.match(name)
+        if match is None or match.group("order") != "1":
+            continue
+        date = match.group("date")
+        ends_by_date[date] = max(ends_by_date.get(date, 0), int(match.group("end")))
+    if not ends_by_date:
+        return 1
+    first_date = min(ends_by_date)
+    return ends_by_date[first_date] + 1
 
 
 def assert_archives_present(paths: Paths) -> dict[str, str]:
@@ -401,7 +422,8 @@ def pack(
         return summary
     groups = split_works(entries, limit=limit)
     date = frozen_date(paths, snapshot)
-    ranges = archive_ranges(groups, None, snapshot.max_no)
+    sequence_start = type1_sequence_start(paths) if pack_type == 1 else 1
+    ranges = archive_ranges(groups, sequence_start, snapshot.max_no)
     archives = [paths.packages_dir / archive_name(paths.event, date, pack_type, start, end) for start, end in ranges]
     assert_targets_not_historical(archives, historical)
     targets = repack_targets(repack, archives)
