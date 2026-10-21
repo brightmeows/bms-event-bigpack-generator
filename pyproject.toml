@@ -76,6 +76,8 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # TRY400：main 捕获的 ConfigError 是用户配置问题，打日志无需堆栈。
 "src/bofgen/cli.py" = ["PLR0912", "PLR0915", "TRY400"]
+# delta 的主编排函数串起对账与三类分发，拆散会破坏对账到打包的原子顺序。
+"src/bofgen/delta.py" = ["PLR0912", "PLR0913", "PLR0915", "PLR0917"]
 "src/bofgen/download.py" = ["PLR0913", "PLR0915", "PLR0917"]
 "src/bofgen/pack.py" = ["PLR0912", "PLR0913", "PLR0917"]
 # process_all 的处理选项参数逐步累积（重转/重解），拆对象风险大于收益。

@@ -35,6 +35,8 @@ UPDATE_PACK_TYPE = 3
 
 UPDATE_BUILD_DIRNAME = "update-build"
 HISTORICAL_FILENAME = "historical-archives.json"
+ARCHIVE_MANIFEST_FILENAME = "archive-manifest.json"
+EMPTY_CRC = "00000000"
 ARCHIVE_NAME_RE = re.compile(
     r"^(?P<event>.+?)-(?P<date>\d{8})-(?P<order>\d)-(?P<type>[A-Z-]+)-(?P<start>\d{3})-(?P<end>\d{3})\.7z$"
 )
@@ -385,6 +387,69 @@ def archived_sorted(archives: list[Path]) -> list[Path]:
     return sorted(archives, key=lambda path: path.name)
 
 
+def _parse_slt_entries(text: str, archive: str) -> dict[str, dict[str, object]]:
+    """解析 ``7z l -slt`` 输出为文件级清单；目录与归档头部条目跳过。
+
+    空文件在 7z 清单里 CRC 为空，记作 :data:`EMPTY_CRC` 以参与差量比对。
+    """
+    entries: dict[str, dict[str, object]] = {}
+    cur: dict[str, str] = {}
+
+    def flush() -> None:
+        path = cur.get("Path", "")
+        if not path or path == archive or cur.get("Attributes", "").startswith("D"):
+            return
+        crc = cur.get("CRC", "").strip().upper() or EMPTY_CRC
+        entries[path] = {"crc": crc, "size": int(cur.get("Size", "0") or 0)}
+
+    for line in text.splitlines():
+        if not line.strip():
+            flush()
+            cur = {}
+            continue
+        key, sep, value = line.partition(" = ")
+        if sep:
+            cur[key.strip()] = value.strip()
+    flush()
+    return entries
+
+
+def archive_manifest_of(archive: Path, seven_zip: str) -> dict[str, dict[str, object]]:
+    """列单个归档的文件级清单：相对路径 -> {crc, size}（差量对账基准原料）。"""
+    result = subprocess.run([seven_zip, "l", "-slt", str(archive)], capture_output=True, text=True, check=True)
+    return _parse_slt_entries(result.stdout, archive.name)
+
+
+def load_archive_manifest(paths: Paths) -> dict[str, dict[str, dict[str, object]]]:
+    """读暂存的归档文件级清单状态（归档名 -> 相对路径 -> {crc, size}）。"""
+    path = paths.staging / ARCHIVE_MANIFEST_FILENAME
+    if not path.is_file():
+        return {}
+    return dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def save_archive_manifest(paths: Paths, manifest: dict[str, dict[str, dict[str, object]]]) -> None:
+    """写归档文件级清单状态；键排序保证重跑字节稳定。"""
+    paths.staging.mkdir(parents=True, exist_ok=True)
+    path = paths.staging / ARCHIVE_MANIFEST_FILENAME
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def append_archive_manifest(paths: Paths, archives: list[Path]) -> int:
+    """把归档文件级清单并入暂存状态；已在清单或缺本体的跳过。返回新增数。"""
+    manifest = load_archive_manifest(paths)
+    seven_zip = resolve_executable(paths.tools.seven_zip, DEFAULT_SEVEN_ZIP)
+    added = 0
+    for archive in archives:
+        if archive.name in manifest or not archive.is_file():
+            continue
+        manifest[archive.name] = archive_manifest_of(archive, seven_zip)
+        added += 1
+    if added:
+        save_archive_manifest(paths, manifest)
+    return added
+
+
 def repack_targets(repack: list[str] | None, archives: list[Path]) -> set[str] | None:
     """把 --repack 参数规范成归档名集合；未指定时返回 None。"""
     if not repack:
@@ -484,6 +549,7 @@ def pack(
         verify_archive(paths, archive, group)
     write_manifest(paths, groups, archives, snapshot.date)
     write_sha256sums(paths, archives)
+    append_archive_manifest(paths, archives)
     summary["archives"] = [archive.name for archive in archives]
     if (paths.staging / "pack-blocked.json").is_file():
         (paths.staging / "pack-blocked.json").unlink()
@@ -608,6 +674,7 @@ def pack_update(
     ]
     _merge_manifest_rows(paths, new_rows)
     write_sha256sums(paths, archives)
+    append_archive_manifest(paths, archives)
     shutil.rmtree(build_root, ignore_errors=True)
     summary["archives"] = [archive.name for archive in archives]
     return summary

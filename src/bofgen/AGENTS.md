@@ -14,12 +14,14 @@
 | `process` | 解压、按 BMS 命名、递归 HQ 化、原始包清理 |
 | `verify` | 逐作品校验与 WAV 编码识别 |
 | `update` | type 3 UPDATE：修订检出、sha512 基准清单与差量文件计算 |
+| `delta` | 归档清单对账（当前目录减去已交付清单），一次产出 type 1/2/3 更新包 |
 | `pack` | 4GiB 切分、`--type` 三类型（1 增量/2 FS/3 UPDATE 差量）、7z 创建与校验、清单与 SHA-256 追加 |
 | `cli` | 子命令入口与参数解析 |
 
 ## 契约
 
 - 状态文件写在暂存目录，字段与语义见 `docs/requirement-append.md`；报告（`failed.md`、`manual.md`、`manifest.csv`）由状态重建。
+- 归档文件级清单（`archive-manifest.json`）是差量对账基准：`pack` 成功后自动追加本次归档清单，`delta` 优先读清单、有本体而无清单时现算回填；清单不参与冻结口径（可随时从归档重建），但接续时建议随迁。
 - 冻结口径：已产出的归档与 `manifest.csv`、`SHA256SUMS` 旧行永不重写，`pack` 按追加模式只加本次包的行；
   历史归档一律保留，不删除、不覆盖；已上传网盘的归档在 `historical-archives.json`
   条目标 `migrated: true` 后可从本机删除，`pack` 对其不要求本机存在，名字仍防撞。

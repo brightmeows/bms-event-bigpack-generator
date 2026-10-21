@@ -37,15 +37,20 @@ uv run bofgen process
 uv run bofgen pack --type 1 --dry-run  # 先看切分（增量轮，自动排除已打包编号）
 uv run bofgen pack --type 1
 
-# 6. 后续组次（已交付包冻结不变；修订重解先行，UPDATE 最后打）
-uv run bofgen update-plan                          # 检出修订作品并写 sha512 基准清单（先于重解）
+# 6. 后续批次（已交付包冻结不变；修订重解先行，更新包最后出）
+uv run bofgen update-plan                          # 检出修订作品（快照对比，引导重解）
 uv run bofgen download --force --only <修订编号> && \
   uv run bofgen process --only <修订编号> --force-reunpack
 uv run bofgen download --only <新作品编号> && uv run bofgen process --only <新作品编号>
+
+# 7. 生成更新包：对账一次产出 type 1（新作品）/ type 2（新 FS）/ type 3（差量）
+uv run bofgen delta --dry-run                      # 先看对账报告（暂存目录 delta-report.json）
+uv run bofgen delta                                # 出包并自动与预期对账
+
+# 备选：按单类型手动打包
 uv run bofgen pack --type 2 --only <FS 编号列表>    # 新 FS 组
 uv run bofgen pack --type 1 --only <编号列表>       # 打指定编号（如按目录减去已交付算出的增量）
 # 或省略 --only：自动排除已打包编号，只打未打包的增量
-# 从 update-plan.json 剔除已随类型包交付的修订编号后：
 uv run bofgen pack --type 3                         # 只装变更文件的 UPDATE 差量包
 
 # 进度
@@ -59,7 +64,8 @@ uv run bofgen status
 SHA-256 都在清单里）。接续件：
 
 - 必迁：输出目录的 `manifest.csv`、`SHA256SUMS`、`historical-archives.json`，暂存目录的
-  `selection-overrides.json`（人工裁定含事实性知识，是唯一不可重建的状态，必须随迁）
+  `archive-manifest.json`（归档文件级清单，`delta` 的差量基准，缺失时可从网盘取包现算）
+  与 `selection-overrides.json`（人工裁定含事实性知识，是唯一不可重建的状态，必须随迁）
 - 归档按需从网盘取：只有重建某个已交付作品的目录时才需要覆盖它的历史包
   （按包名区间定位；`pack` 对 migrated 归档不要求本机存在）
 
@@ -119,6 +125,8 @@ seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
 - `downloads.json`：下载状态
 - `failed.md`、`manual.md`：下载失败与需人工下载清单
 - `process.json`、`processing-failed.md`：处理与校验状态
+- `archive-manifest.json`：已交付归档的文件级清单（差量对账基准；`pack` 自动追加，`delta` 现算回填，接续时建议随迁）
+- `delta-report.json`：最近一次 `delta` 的对账报告
 - `manual/`：手动补件目录，文件名以 `<编号>` 开头
 
 输出目录中的 `manifest.csv` 记录每个作品的取件链接与大小，`SHA256SUMS` 记录每个归档的 SHA-256；`historical-archives.json` 记录用户确认的历史归档清单与 SHA-256。

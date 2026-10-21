@@ -18,6 +18,7 @@
 | `browser` | 用 agent-browser 兜底 OneDrive/MEGA 等需要浏览器会话的来源 |
 | `process` | 解压、按 BMS 命名、递归 HQ 化；成功后删除原始包，失败保留 |
 | `pack` | 按 4GiB 切分、生成 7z、`manifest.csv` 与 `SHA256SUMS` |
+| `delta` | 归档清单对账（当前目录减去已交付清单），一次产出 type 1/2/3 更新包；新批次不再重打全集，只出增量 |
 | `status` | 汇总已下载、已处理、待下载、待浏览器与失败数 |
 
 ## 新设备上手
@@ -56,6 +57,7 @@ uv run ty check
 - 失败门禁：任一作品下载、解压、命名或解析失败时拒绝打包；浮点 WAV 与源包损坏 WAV 保留原样、仅记警告（理由与判据见需求补充文档）。
 - 状态文件是唯一进度来源：`freeze.json`、`selection.csv`、`downloads.json`、`process.json`、`failed.md`、`manual.md`；报告由状态重建，不手工修补。
 - 复杂度豁免集中登记在 `pyproject.toml` 的 `[tool.ruff.lint.per-file-ignores]`，新增豁免必须写明理由。
+- 归档文件级清单（`archive-manifest.json`，暂存目录）是差量对账的基准状态：`pack` 成功后自动追加本次归档的清单，`delta` 对有本体而无清单的归档现算回填；接续迁移时建议随迁，缺失时可从网盘取包现算重建。
 - 提交信息遵循 Conventional Commits（简中），scope 用模块名（如 `download`、`pack`、`hooks`、`agents`）。
 
 ## 诊断注意

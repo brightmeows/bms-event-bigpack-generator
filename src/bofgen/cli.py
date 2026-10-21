@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .browser import DEFAULT_AGENT_BROWSER, download_name, fetch_via_browser, move_download, reset_session
 from .config import ConfigError, resolve_executable
+from .delta import delta as run_delta
 from .download import (
     BROWSER_KINDS,
     WorkDownload,
@@ -283,6 +284,26 @@ def cmd_pack(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_delta(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    snapshot, table = _load_table(paths)
+    write_reports_from_state(paths, snapshot)
+    fs_nos = {int(token) for token in args.fs_nos.split(",")} if args.fs_nos else None
+    summary = run_delta(
+        paths,
+        snapshot,
+        table,
+        limit=int(args.max_gib * GIB),
+        dry_run=args.dry_run,
+        fs_nos=fs_nos,
+    )
+    if summary.get("archives"):
+        archives = summary["archives"]
+        if isinstance(archives, list):
+            LOGGER.info("输出归档：%s", ", ".join(str(name) for name in archives))
+    return 0
+
+
 def cmd_browser(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot, table = _load_table(paths)
@@ -383,6 +404,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="只重建列出的归档（逗号分隔或重复传入），其余沿用现有文件并重新核对",
     )
     pack.set_defaults(func=cmd_pack)
+
+    delta = sub.add_parser("delta", help="按当前目录与已交付清单对账，一次产出 type 1/2/3 更新包")
+    delta.add_argument("--dry-run", action="store_true", help="只对账出报告，不打包")
+    delta.add_argument("--fs-nos", help="人工指定 FINAL STRIKER 编号集合（缺省从揭示前冻结快照占位行提取）")
+    delta.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
+    delta.set_defaults(func=cmd_delta)
 
     update = sub.add_parser("update-plan", help="检出 type 3 UPDATE 修订作品并写基准清单")
     update.add_argument("--baseline", help="基准快照路径；缺省取暂存目录里最新一份历史冻结快照")
