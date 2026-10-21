@@ -122,11 +122,12 @@ def _state_from_results(snapshot: Snapshot, results: dict[int, WorkDownload]) ->
 def cmd_download(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot, table = _load_table(paths)
-    ambiguous = table.ambiguous
+    only = {int(token) for token in args.only.split(",")} if args.only else None
+    # 歧义门禁只看本轮任务集合：--only 下载指定作品时，无关作品的遗留歧义不拦路
+    ambiguous = [item for item in table.ambiguous if only is None or item.work.no in only]
     if ambiguous:
         LOGGER.error("存在未裁定的歧义项，请先处理：%s", ", ".join(f"No.{item.work.no}" for item in ambiguous))
         return 3
-    only = {int(token) for token in args.only.split(",")} if args.only else None
     tasks = [
         (item.work, item.picks, item.fallbacks) for item in table.selections if only is None or item.work.no in only
     ]
