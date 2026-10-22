@@ -257,6 +257,18 @@ def delta(
             update[no] = changed
     disappeared = sorted(set(baseline) - set(dir_files))
 
+    # 内容级复核：全部文件 CRC 均已在基准的作品是纯结构漂移（重解结构变化
+    # 但内容相同，多为作者重传或加镜像），不进 UPDATE 包——UPDATE 不表达
+    # 删除，交付换路径副本只会让应用侧新旧双份。
+    structure_only: list[int] = []
+    for no in list(update):
+        known = set().union(*baseline[no].values()) if baseline.get(no) else set()
+        if all(meta["crc"] in known for meta in dir_files[no].values()):
+            structure_only.append(no)
+            del update[no]
+    if structure_only:
+        LOGGER.info("纯结构漂移作品不进 UPDATE 包：%s", structure_only)
+
     update_sizes: list[int] = [dir_files[no][rel]["size"] for no, rels in update.items() for rel in rels]
     update_bytes = sum(update_sizes)
     summary: dict[str, object] = {
@@ -269,6 +281,7 @@ def delta(
         "new_fs": new_fs,
         "update": update,
         "update_bytes": update_bytes,
+        "structure_only_nos": structure_only,
         "disappeared_nos": disappeared,
     }
     LOGGER.info(
