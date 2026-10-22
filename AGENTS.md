@@ -63,7 +63,9 @@ uv run ty check
 ## 诊断注意
 
 - `bms-resource-scripts` 是 git 依赖（branch main，`uv.lock` 锁定具体版本），任意机器 clone 后 `uv sync` 直接成功；跟进上游改动跑 `uv lock --upgrade`。
-- GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连；配额受限是文件级的，换 IP/代理无效——重试秒结束且持续失败时等窗口重置（实测十余小时自愈），不盲目重跑。
+- GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连；配额受限是文件级的，换 IP/代理无效——重试秒结束且持续失败时等窗口重置（实测十余小时自愈），不盲目重跑。另一种症状是连接层限流：批量下载集体 SSL EOF，python 层断而 curl 通，实测约 2 小时自愈，同样等放行后一次补齐。
+- 截断的 zip 会静默入 raw：`_check_download_output` 只查非空非 HTML，GDrive 流中断可能产出大小接近完整包的不完整 zip，直到 `process` 解压报 `BadZipFile` 才暴露且报错不指向重下。`download` 已加尾部 EOCD 快检拦在下载层；遇到历史 raw 里的坏包，删除对应 raw 后重新 `download --force`。
+- 不要给 `process --force-reunpack` 套短 timeout：现有目录先 rmtree 再解压重建，中途被杀会丢作品目录，重跑同命令即可恢复（2026-10-22 实测 No.454/225 丢失后恢复）。process 运行期间也不要并发跑 `delta`，重解窗口会让对账漏作品。
 - MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；匿名配额耗尽时页面报 Transfer quota exceeded，换代理出口可继续。百度与蓝奏等仍建议手动取回。
 - `download` 与 `browser` 串行执行：并发跑会互相覆盖 `downloads.json` 丢状态；`browser` 全队列跑前确认 raw 里没有已打包作品的原始包——打包会清理 raw，而 `browser` 按 raw 是否存在跳过，会无谓重下已交付作品。
 - 执行顺序 `update-plan` 先于重解（`download --force` / `process --force-reunpack`）：它抓的 sha512 基准清单是重解前状态，重解后重跑即重抓，基准丢失就无法算差量。

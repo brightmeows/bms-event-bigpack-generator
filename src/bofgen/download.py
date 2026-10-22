@@ -131,6 +131,15 @@ def _is_html(path: Path) -> bool:
     return head.startswith(HTML_MAGIC)
 
 
+def _has_zip_eocd(path: Path) -> bool:
+    """zip 的 EOCD（PK\\x05\\x06）位于尾部 64KB 窗口内；缺失即下载流截断。"""
+    size = path.stat().st_size
+    window = min(size, 65557)
+    with path.open("rb") as handle:
+        handle.seek(size - window)
+        return b"PK\x05\x06" in handle.read(window)
+
+
 def _sniff_extension(path: Path) -> str | None:
     with path.open("rb") as handle:
         head = handle.read(8)
@@ -311,12 +320,15 @@ def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: in
 
 
 def _check_download_output(tmp_path: Path) -> None:
-    """校验下载产物非空且不是被拦截的 HTML 页面。"""
+    """校验下载产物非空、非 HTML，zip 产物还需尾部完整。"""
     if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
         msg = "产出文件为空"
         raise RuntimeError(msg)
     if _is_html(tmp_path):
         msg = "产出文件是 HTML 页面（下载被拦截或配额受限）"
+        raise RuntimeError(msg)
+    if _sniff_extension(tmp_path) == ".zip" and not _has_zip_eocd(tmp_path):
+        msg = "产出 zip 缺少结束记录（下载流截断），需重新下载"
         raise RuntimeError(msg)
 
 
