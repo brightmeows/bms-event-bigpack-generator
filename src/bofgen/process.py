@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +30,7 @@ LOGGER = logging.getLogger("bofgen.process")
 
 ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
 CHART_SUFFIXES = (".bms", ".bme", ".bml", ".pms", ".bmson")
+ARCHIVE_MAGIC = (b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c", b"Rar!")
 
 
 @dataclass
@@ -74,6 +77,83 @@ def _ensure_writable_dirs(root: Path) -> None:
             path.chmod(path.stat().st_mode | 0o200)
 
 
+def _is_archive(path: Path) -> bool:
+    """按文件头判断是否为压缩包；下载层纠错不认的裸文件后缀可能仍是 .zip。"""
+    with path.open("rb") as handle:
+        head = handle.read(8)
+    return head.startswith(ARCHIVE_MAGIC)
+
+
+def _is_chart_text(path: Path) -> bool:
+    """裸文本里的 BMS 谱面：同时出现 #TITLE 与 #BPM/#WAV 才认。"""
+    with path.open("rb") as handle:
+        head = handle.read(8192)
+    text = head.decode("utf-8", errors="ignore").lower()
+    return "#title" in text and ("#bpm" in text or "#wav" in text)
+
+
+def _naked_extension(path: Path, is_chart: bool) -> str:
+    if is_chart:
+        return ".bms"
+    with path.open("rb") as handle:
+        head = handle.read(12)
+    candidates = (
+        (head[:4] == b"RIFF" and head[8:12] == b"AVI ", ".avi"),
+        (head[:4] == b"RIFF" and head[8:12] == b"WAVE", ".wav"),
+        (head[:4] == b"OggS", ".ogg"),
+        (head[:4] == b"fLaC", ".flac"),
+        (head[4:8] == b"ftyp", ".mp4"),
+        (head[:3] == b"\xff\xd8\xff", ".jpg"),
+        (head[:8] == b"\x89PNG\r\n\x1a\n", ".png"),
+    )
+    return next((extension for matched, extension in candidates if matched), path.suffix or ".bin")
+
+
+def _naked_name(path: Path, is_chart: bool) -> str:
+    """去掉下载层加的 ``<no> `` 前缀与占位扩展名，得到作品内文件名。"""
+    stem = re.sub(r"^\d+\s+", "", path.name)
+    stem = re.sub(r"\.(zip|7z|rar)$", "", stem, flags=re.IGNORECASE)
+    stem = stem.replace("\\", "_").replace("/", "_")
+    return f"{stem}{_naked_extension(path, is_chart)}"
+
+
+def _crc32(path: Path) -> int:
+    digest = 0
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest = zlib.crc32(chunk, digest)
+    return digest
+
+
+def _same_content(left: Path, right: Path) -> bool:
+    return left.stat().st_size == right.stat().st_size and _crc32(left) == _crc32(right)
+
+
+def _chart_parent(cache_dir: Path) -> Path:
+    """裸谱面优先并入主包谱面所在目录；有多个谱面目录时退回解包根。"""
+    parents = {path.parent for path in cache_dir.rglob("*") if path.is_file() and path.suffix.lower() in CHART_SUFFIXES}
+    return next(iter(parents)) if len(parents) == 1 else cache_dir
+
+
+def _unpack_naked(cache_dir: Path, raw: Path) -> None:
+    """把非压缩包补充件（裸视频、单独谱面）放进解包结果。"""
+    is_chart = _is_chart_text(raw)
+    if not is_chart:
+        existing = [path for path in cache_dir.rglob("*") if path.is_file() and _same_content(raw, path)]
+        if existing:
+            LOGGER.info("No.%s 裸文件 %s 与包内 %s 内容相同，跳过", raw.name.split(" ", 1)[0], raw.name, existing[0])
+            return
+    target_dir = _chart_parent(cache_dir)
+    dest = target_dir / _naked_name(raw, is_chart)
+    counter = 2
+    while dest.exists() and not _same_content(raw, dest):
+        dest = target_dir / f"{dest.stem}_{counter}{dest.suffix}"
+        counter += 1
+    if dest.exists():
+        return
+    shutil.copy2(raw, dest)
+
+
 def _unpack_raws(paths: Paths, work: Work, raws: list[Path], target: Path | None = None) -> Path:
     cache_dir = paths.cache_dir / f"work-{work.no}"
     if cache_dir.exists():
@@ -81,11 +161,15 @@ def _unpack_raws(paths: Paths, work: Work, raws: list[Path], target: Path | None
         _ensure_writable_dirs(cache_dir)
         shutil.rmtree(cache_dir)
     cache_dir.mkdir(parents=True)
-    for raw in raws:
+    archives = [raw for raw in raws if _is_archive(raw)]
+    naked = [raw for raw in raws if raw not in archives]
+    for raw in archives:
         unzip_file_to_cache_dir(raw, cache_dir)
         _ensure_writable_dirs(cache_dir)
         move_out_files_in_folder_in_cache_dir(cache_dir)
         _extract_nested(cache_dir)
+    for raw in naked:
+        _unpack_naked(cache_dir, raw)
     _ensure_writable_dirs(cache_dir)
     if target is None:
         target = paths.event_dir / str(work.no)
