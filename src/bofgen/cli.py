@@ -31,6 +31,7 @@ from .process import (
     save_process_state,
     write_failed_report,
 )
+from .sabun import build_tree, download_entries, fetch_entries, match_entries, save_plan
 from .select import SelectionTable, apply_overrides, build_table, write_ambiguous_md, write_csv
 from .snapshot import Snapshot, freeze, load_snapshot
 from .update import latest_baseline_snapshot, packed_nos, plan_updates, write_baseline
@@ -305,6 +306,26 @@ def cmd_delta(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sabun(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    snapshot = load_snapshot(paths.frozen_toml)
+    entries = fetch_entries(paths, since=args.since, max_pages=args.max_pages, refresh=args.refresh)
+    entries = download_entries(paths, entries, workers=args.workers)
+    entries = match_entries(paths, snapshot, entries)
+    build_root = build_tree(paths, entries, dry_run=args.dry_run)
+    save_plan(paths, entries, build_root)
+    matched = sum(1 for entry in entries if entry.matched_nos)
+    LOGGER.info("SABUN：%s 个条目，匹配 %s 个，计划已写入暂存目录", len(entries), matched)
+    if args.dry_run or args.no_pack:
+        return 0
+    table = SelectionTable(date=snapshot.date, selections=[])
+    summary = run_pack(paths, snapshot, table, limit=int(args.max_gib * GIB), pack_type=4)
+    archives = summary.get("archives")
+    if isinstance(archives, list):
+        LOGGER.info("输出归档：%s", ", ".join(str(name) for name in archives))
+    return 0
+
+
 def cmd_browser(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot, table = _load_table(paths)
@@ -391,7 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         choices=sorted(TYPE_REGISTRY),
         default=1,
-        help="打包类型：1 NEW-GENERAL（增量轮）/ 2 NEW-FINAL-STRIKER / 3 UPDATE",
+        help="打包类型：1 NEW-GENERAL（增量轮）/ 2 NEW-FINAL-STRIKER / 3 UPDATE / 4 APPEND-SABUN",
     )
     pack.add_argument("--only", help="只打包指定作品编号，逗号分隔（type 2 传 FS 编号集合）")
     pack.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
@@ -411,6 +432,16 @@ def build_parser() -> argparse.ArgumentParser:
     delta.add_argument("--fs-nos", help="人工指定 FINAL STRIKER 编号集合（缺省从揭示前冻结快照占位行提取）")
     delta.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
     delta.set_defaults(func=cmd_delta)
+
+    sabun = sub.add_parser("sabun", help="抓取 Stella BOF22 差分并产出 type 4 SABUN 包")
+    sabun.add_argument("--since", default="2026-10-01", help="全站扫描的发布日期下限 YYYY-MM-DD")
+    sabun.add_argument("--max-pages", type=int, default=60, help="全站列表最多扫描页数")
+    sabun.add_argument("--workers", type=int, default=4, help="差分下载并发数")
+    sabun.add_argument("--refresh", action="store_true", help="忽略已有条目缓存，重新抓取 Stella 列表")
+    sabun.add_argument("--dry-run", action="store_true", help="只抓取、匹配并整理计划，不打包")
+    sabun.add_argument("--no-pack", action="store_true", help="抓取、匹配并整理，但不出包")
+    sabun.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
+    sabun.set_defaults(func=cmd_sabun)
 
     update = sub.add_parser("update-plan", help="检出 type 3 UPDATE 修订作品并写基准清单")
     update.add_argument("--baseline", help="基准快照路径；缺省取暂存目录里最新一份历史冻结快照")

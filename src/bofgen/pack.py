@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .config import resolve_executable
 from .paths import Paths
+from .sabun import STELLA_BASE, load_plan
 from .select import Selection, SelectionTable
 from .snapshot import Snapshot, Work
 from .update import BASELINE_FILENAME, PLAN_FILENAME, UpdatePlan, changed_files, dir_manifest, load_baseline, packed_nos
@@ -30,8 +31,10 @@ TYPE_REGISTRY: dict[int, str] = {
     1: "NEW-GENERAL",
     2: "NEW-FINAL-STRIKER",
     3: "UPDATE",
+    4: "APPEND-SABUN",
 }
 UPDATE_PACK_TYPE = 3
+SABUN_PACK_TYPE = 4
 
 UPDATE_BUILD_DIRNAME = "update-build"
 HISTORICAL_FILENAME = "historical-archives.json"
@@ -50,6 +53,8 @@ class WorkEntry:
     size: int
     selection: Selection | None = None
     warnings: list[str] = field(default_factory=list)
+    picks: list[str] = field(default_factory=list)
+    declared_kb: str | None = None
 
 
 def dir_size(path: Path) -> int:
@@ -343,7 +348,16 @@ def _merge_manifest_rows(paths: Paths, new_rows: list[list[str | int]]) -> None:
 
 
 def manifest_row(archive: Path, entry: WorkEntry) -> list[str | int]:
-    picks = " ;; ".join(candidate.url for candidate in (entry.selection.picks if entry.selection else []))
+    picks = (
+        " ;; ".join(entry.picks)
+        if entry.picks
+        else " ;; ".join(candidate.url for candidate in (entry.selection.picks if entry.selection else []))
+    )
+    declared = (
+        entry.declared_kb
+        if entry.declared_kb is not None
+        else ("" if entry.work.size_kb is None else f"{entry.work.size_kb:.0f}")
+    )
     return [
         archive.name,
         entry.work.no,
@@ -352,7 +366,7 @@ def manifest_row(archive: Path, entry: WorkEntry) -> list[str | int]:
         entry.work.team,
         entry.dir_name,
         entry.size,
-        "" if entry.work.size_kb is None else f"{entry.work.size_kb:.0f}",
+        declared,
         picks,
         " / ".join(entry.warnings),
     ]
@@ -473,6 +487,93 @@ def frozen_date(paths: Paths, snapshot: Snapshot) -> str:
     return snapshot.date
 
 
+def pack_sabun(
+    paths: Paths,
+    snapshot: Snapshot,
+    limit: int = DEFAULT_LIMIT,
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """type 4：把 Stella 差分按作品目录打包，归档根直挂作品目录。"""
+    historical = assert_archives_present(paths)
+    plan = load_plan(paths)
+    build_root = Path(str(plan.get("build_root", "")))
+    if not build_root.is_dir():
+        msg = f"SABUN 构建目录不存在：{build_root}；先运行 bofgen sabun 生成"
+        raise FileNotFoundError(msg)
+    items = plan.get("entries", [])
+    if not isinstance(items, list):
+        msg = "SABUN 计划格式错误：entries 必须是列表"
+        raise TypeError(msg)
+    by_no: dict[int, list[dict[str, object]]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for no in item.get("matched_nos", []):
+            by_no.setdefault(int(str(no)), []).append(item)
+    works = {work.no: work for work in snapshot.works}
+    entries: list[WorkEntry] = []
+    for no, matched in sorted(by_no.items()):
+        work = works.get(no)
+        dir_path = find_work_dir(paths.event_dir, no)
+        if work is None or dir_path is None:
+            continue
+        target = build_root / dir_path.name
+        if not target.is_dir():
+            continue
+        picks = list(dict.fromkeys(f"{STELLA_BASE}/upload/{item['id']}" for item in matched))
+        warnings = [f"SABUN：{len(matched)} 个差分"]
+        for item in matched:
+            raw_warnings = item.get("warnings", [])
+            if isinstance(raw_warnings, list):
+                warnings.extend(str(warning) for warning in raw_warnings)
+        entries.append(
+            WorkEntry(
+                work=work,
+                dir_name=dir_path.name,
+                dir_path=target,
+                size=dir_size(target),
+                picks=picks,
+                warnings=list(dict.fromkeys(warnings)),
+                declared_kb="",
+            )
+        )
+    if not entries:
+        msg = "SABUN 计划里没有可打包的作品"
+        raise RuntimeError(msg)
+    groups = split_works(entries, limit=limit)
+    date = frozen_date(paths, snapshot)
+    ranges = archive_ranges(groups, 1, None)
+    archives = [
+        paths.packages_dir / archive_name(paths.event, date, SABUN_PACK_TYPE, start, end) for start, end in ranges
+    ]
+    assert_targets_not_historical(archives, historical)
+    total_bytes = sum(entry.size for entry in entries)
+    summary: dict[str, object] = {
+        "entries": len(entries),
+        "total_bytes": total_bytes,
+        "ranges": ranges,
+    }
+    LOGGER.info(
+        "SABUN 切分：%s 个包，%s 个作品，压缩前 %.2f GiB",
+        len(groups),
+        len(entries),
+        total_bytes / GIB,
+    )
+    if dry_run:
+        return summary
+    for archive, group in zip(archives, groups, strict=True):
+        create_archive(paths, archive, group, root=build_root)
+        verify_archive(paths, archive, group)
+    new_rows = [
+        manifest_row(archive, entry) for group, archive in zip(groups, archives, strict=True) for entry in group
+    ]
+    _merge_manifest_rows(paths, new_rows)
+    write_sha256sums(paths, archives)
+    append_archive_manifest(paths, archives)
+    summary["archives"] = [archive.name for archive in archives]
+    return summary
+
+
 def pack(
     paths: Paths,
     snapshot: Snapshot,
@@ -487,6 +588,8 @@ def pack(
     if pack_type == UPDATE_PACK_TYPE:
         historical = assert_archives_present(paths)
         return pack_update(paths, snapshot, table, limit=limit, dry_run=dry_run, historical=historical)
+    if pack_type == SABUN_PACK_TYPE:
+        return pack_sabun(paths, snapshot, limit=limit, dry_run=dry_run)
     historical = assert_archives_present(paths)
     # 增量排除只服务自动增量轮；显式 --only（如合并重打）按用户集合全量打
     skip_nos = packed_nos(paths) if pack_type == 1 and only_nos is None else None
