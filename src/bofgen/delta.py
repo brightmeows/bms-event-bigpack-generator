@@ -263,7 +263,10 @@ def delta(
     structure_only: list[int] = []
     for no in list(update):
         known = set().union(*baseline[no].values()) if baseline.get(no) else set()
-        if all(meta["crc"] in known for meta in dir_files[no].values()):
+        # 基准里带反斜杠的路径是解压时未还原目录的缺陷；修复后必须交付新路径，
+        # 不能按纯结构漂移剔除，否则应用侧仍是坏文件名。
+        legacy_backslash = any("\\" in rel for rel in baseline.get(no, {}))
+        if not legacy_backslash and all(meta["crc"] in known for meta in dir_files[no].values()):
             structure_only.append(no)
             del update[no]
     if structure_only:
