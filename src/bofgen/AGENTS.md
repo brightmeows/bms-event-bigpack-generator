@@ -15,7 +15,8 @@
 | `verify` | 逐作品校验与 WAV 编码识别 |
 | `update` | type 3 UPDATE：修订检出、sha512 基准清单与差量文件计算 |
 | `delta` | 归档清单对账（当前目录减去已交付清单），一次产出 type 1/2/3 更新包 |
-| `pack` | 4GiB 切分、`--type` 三类型（1 增量/2 FS/3 UPDATE 差量）、7z 创建与校验、清单与 SHA-256 追加 |
+| `sabun` | Stella 差分抓取、下载、BMS 标题匹配与作品目录整理（type 4） |
+| `pack` | 4GiB 切分、`--type` 四类型（1 增量/2 FS/3 UPDATE 差量/4 SABUN）、7z 创建与校验、清单与 SHA-256 追加 |
 | `cli` | 子命令入口与参数解析 |
 
 ## 契约
@@ -28,7 +29,7 @@
   `pack` 启动时要求输出目录 `historical-archives.json`（用户确认的历史归档名与 SHA-256），校验清单与 manifest/SHA 引用的非 migrated 归档存在；
   目标归档名命中历史清单时拒绝出包。`--type 1` 自动排除已打包编号
   （与 UPDATE 检出共用 `update.packed_nos`），`--type 2` 由 `--only` 传 FS 编号集合，`--type 3` 读 `update-plan.json` 与
-  `update-baseline.json` 只装变更文件，中间态缺失时拒绝出包。
+  `update-baseline.json` 只装变更文件，`--type 4` 读 `sabun-plan.json` 与 `sabun-build/`，中间态缺失时拒绝出包。
 - 包名区间：type 1 首包接续第一组末端（当前 197），type 2 首包 001；后续接续前包 end+1，末包到快照全局最大；历史层保留原名。
 - 覆写对象支持 `{"skip": true, "reason": "..."}`：`select` 将其移出取件表与歧义清单，`download`、`process`、`pack` 一致跳过，被排除作品不进归档与 manifest。
 - 外部边界只有三类：`bms-resource-scripts`（模块级导入，不复制其实现）、`agent-browser`（子进程 CLI）、`7z`/`flac`（外部命令）。新增外部依赖要同步 `pyproject.toml` 与 AGENTS.md 的诊断注意。

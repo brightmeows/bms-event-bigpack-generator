@@ -53,9 +53,16 @@ uv run bofgen pack --type 1 --only <编号列表>       # 打指定编号（如�
 # 或省略 --only：自动排除已打包编号，只打未打包的增量
 uv run bofgen pack --type 3                         # 只装变更文件的 UPDATE 差量包
 
+# 8. Stella 差分包（type 4 APPEND-SABUN）
+uv run bofgen sabun --dry-run   # 抓取 Event=BOF22 与全站近月条目，下载、匹配、整理
+uv run bofgen sabun             # 整理后出包；未匹配项见暂存目录 sabun-manual.md
+
 # 进度
 uv run bofgen status
 ```
+
+`sabun` 的差分包归档根挂作品目录：差分 BMS 文件名加 `[Stella <id>]` 前缀，自带音源与图片保留原名，
+解压覆盖到作品库后即可直接游玩。差分是第三方谱面，与本体质量、版本无关；应用前建议备份作品库。
 
 ## 新机接续（已有大包续作）
 

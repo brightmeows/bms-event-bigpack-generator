@@ -8,7 +8,8 @@
 
 ## 管道
 
-`snapshot` → `select` → `download` / `browser` → `process` → `update-plan` → `pack`，`status` 查看进度。
+`snapshot` → `select` → `download` / `browser` → `process` → `update-plan` → `pack` / `delta` / `sabun`，
+`status` 查看进度。
 
 | 子命令 | 作用 |
 | --- | --- |
@@ -19,6 +20,7 @@
 | `process` | 解压、按 BMS 命名、递归 HQ 化；成功后删除原始包，失败保留 |
 | `pack` | 按 4GiB 切分、生成 7z、`manifest.csv` 与 `SHA256SUMS` |
 | `delta` | 归档清单对账（当前目录减去已交付清单），一次产出 type 1/2/3 更新包；新批次不再重打全集，只出增量 |
+| `sabun` | 抓取 Stella BOF22 差分，下载匹配后产出 type 4 APPEND-SABUN 包 |
 | `status` | 汇总已下载、已处理、待下载、待浏览器与失败数 |
 
 ## 新设备上手
@@ -53,6 +55,8 @@ uv run ty check
   历史归档一律保留，任何已交付归档都不删除、不覆盖；同类型新批次以当前日期生成全集包并追加
   `manifest.csv`、`SHA256SUMS` 行，不清理旧行。第一组交付包（20261011-*）同样永久保留。
   每次执行前先同步最新数据并冻结快照。执行口径见 docs/requirement-append.md 第七节与第十节。
+- type 4 APPEND-SABUN 只装 Stella 差分，不混入本体修订；差分 BMS 加 `[Stella <id>]` 前缀放作品根目录，
+  自带媒体保留原名，解压覆盖到作品库即用；未匹配项写暂存目录 `sabun-manual.md`。
 - 打包前确认：每次 `pack` 前先列出输出目录现有归档，向用户确认哪些属于历史归档，写入输出目录的 `historical-archives.json`；已上传网盘的归档在条目标 `migrated: true` 后可从本机删除，`pack` 对其不要求本机存在；`pack` 校验清单与 manifest/SHA 引用的非 migrated 归档，缺失或目标命中历史清单时拒绝出包。
 - 失败门禁：任一作品下载、解压、命名或解析失败时拒绝打包；浮点 WAV 与源包损坏 WAV 保留原样、仅记警告（理由与判据见需求补充文档）。
 - 状态文件是唯一进度来源：`freeze.json`、`selection.csv`、`downloads.json`、`process.json`、`failed.md`、`manual.md`；报告由状态重建，不手工修补。
