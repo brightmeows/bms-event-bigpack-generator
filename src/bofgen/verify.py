@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bms import CHART_FILE_EXTS, MEDIA_FILE_EXTS, get_dir_bms_info
+from bms import CHART_FILE_EXTS, MEDIA_FILE_EXTS, BMSInfo, get_dir_bms_info
 
 from .paths import Paths
 
@@ -89,6 +89,18 @@ def _wav_format(path: Path) -> str:
     return f"{name}{bits}" if name else f"tag{fmt_tag}"
 
 
+def _find_bms_info(dir_path: Path, chart_files: list[Path]) -> BMSInfo | None:
+    """先读作品根，再逐个尝试谱面所在子目录。"""
+    info = get_dir_bms_info(dir_path)
+    if info is not None:
+        return info
+    for chart_dir in sorted({path.parent for path in chart_files}):
+        info = get_dir_bms_info(chart_dir)
+        if info is not None:
+            return info
+    return None
+
+
 def verify_work(paths: Paths, no: int) -> WorkCheck:
     check = WorkCheck(no=no)
     dir_path = find_work_dir(paths.event_dir, no)
@@ -102,7 +114,7 @@ def verify_work(paths: Paths, no: int) -> WorkCheck:
     chart_files = [path for path in files if path.name.lower().endswith(CHART_FILE_EXTS)]
     if not chart_files:
         check.errors.append("没有 BMS/BMSON 谱面文件")
-    info = get_dir_bms_info(dir_path)
+    info = _find_bms_info(dir_path, chart_files)
     if info is None:
         check.errors.append("BMS/BMSON 文件无法解析")
     for path in files:
