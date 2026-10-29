@@ -309,23 +309,14 @@ def match_entries(paths: Paths, snapshot: Snapshot, entries: list[SabunEntry]) -
     return entries
 
 
-def _safe_name(value: str) -> str:
-    return re.sub(r'[\\/:*?"<>|]', "_", value).strip() or "sabun"
-
-
-def _unique_path(path: Path, taken: set[Path]) -> Path:
-    candidate = path
-    counter = 2
-    while candidate in taken or candidate.exists():
-        candidate = path.with_name(f"{path.stem}_{counter}{path.suffix}")
-        counter += 1
-    return candidate
-
-
 @dataclass
 class _BuildTarget:
     root: Path
-    taken: set[Path] = field(default_factory=set)
+
+
+def _bms_parent(names: list[str]) -> Path | None:
+    parents = {Path(name).parent for name in names if Path(name).suffix.lower() in CHART_SUFFIXES}
+    return next(iter(parents)) if len(parents) == 1 else None
 
 
 def _copy_payload(
@@ -335,20 +326,25 @@ def _copy_payload(
     entry: SabunEntry,
     dry_run: bool,
 ) -> None:
-    """差分文件统一展平到作品根目录：谱面加前缀，媒体保留原名。"""
+    """以差分 BMS 所在目录为根放到作品根目录，文件名与相对位置保持不变。"""
+    bms_dir = _bms_parent(names)
+    if bms_dir is None:
+        entry.warnings.append("差分内 BMS 不在同一目录，未整理")
+        return
     for name in names:
         data = archive.read(name)
         relative = Path(name)
-        if relative.suffix.lower() in CHART_SUFFIXES:
-            destination = target.root / f"[Stella {entry.id}] {_safe_name(relative.name)}"
-            destination = _unique_path(destination, target.taken)
-            target.taken.add(destination)
-        else:
-            destination = target.root / relative.name
-            if destination.exists():
-                if destination.read_bytes() == data:
-                    continue
-                entry.warnings.append(f"覆盖同名文件：{relative.name}")
+        if bms_dir != Path():
+            try:
+                relative = relative.relative_to(bms_dir)
+            except ValueError:
+                relative = Path(name)
+        destination = target.root / relative
+        if destination.exists():
+            if destination.read_bytes() == data:
+                continue
+            entry.warnings.append(f"同名冲突，保留现有文件：{relative.as_posix()}")
+            continue
         if dry_run:
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -356,7 +352,7 @@ def _copy_payload(
 
 
 def build_tree(paths: Paths, entries: list[SabunEntry], dry_run: bool = False) -> Path:
-    """把差分整理成作品目录结构：纯谱面进根目录，自带资源保留子目录。"""
+    """把差分整理成作品目录结构：BMS 与主 BMS 同层，包内文件名与相对位置不变。"""
     build_root = paths.staging / BUILD_DIRNAME
     if build_root.exists() and not dry_run:
         shutil.rmtree(build_root, ignore_errors=True)
