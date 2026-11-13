@@ -15,7 +15,7 @@
 | --- | --- |
 | `snapshot` | 冻结 manbow 数据快照到暂存目录（区分已揭示作品与 FINAL STRIKER 占位） |
 | `select` | 生成取件决策表与歧义清单；人工覆写写 `selection-overrides.json` |
-| `download` | 自动下载 GDrive/Dropbox/MediaFire/自建直连，断点续传，失败重试与备用链接 |
+| `download` | 自动下载 GDrive/Dropbox/MediaFire/自建直连，失败重试与备用链接 |
 | `browser` | 用 agent-browser 兜底 OneDrive/MEGA 等需要浏览器会话的来源 |
 | `process` | 解压、按 BMS 命名、递归 HQ 化；成功后删除原始包，失败保留 |
 | `pack` | 按 4GiB 切分、生成 7z、`manifest.csv` 与 `SHA256SUMS` |

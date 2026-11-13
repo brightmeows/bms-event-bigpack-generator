@@ -18,7 +18,6 @@ import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -206,7 +205,8 @@ def _extract_gdrive_confirm(html: str) -> str | None:
 
 
 def _download_gdrive(candidate: Candidate, tmp_path: Path) -> None:
-    result = gdown.download(candidate.url, output=str(tmp_path), quiet=True, resume=True)
+    # 不做断点续传：作者会原地更新同链接内容，续传旧 tmp 会拿到过期或混合字节
+    result = gdown.download(candidate.url, output=str(tmp_path), quiet=True, resume=False)
     if result is None or not tmp_path.is_file():
         msg = "gdown 未产出文件"
         raise RuntimeError(msg)
@@ -251,24 +251,13 @@ def _download_http(candidate: Candidate, tmp_path: Path) -> None:
 
 
 def _download_url(url: str, tmp_path: Path) -> None:
-    existing = tmp_path.stat().st_size if tmp_path.is_file() else 0
-    headers = dict(HEADERS)
-    if existing > 0:
-        headers["Range"] = f"bytes={existing}-"
-    with _session().get(url, stream=True, timeout=(15, 600), headers=headers) as response:
-        if response.status_code == HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE and existing > 0:
-            return  # 服务器认为已完整
+    """整段重下，不做断点续传：跨会话复用 tmp 会拿到过期或混合字节。"""
+    with _session().get(url, stream=True, timeout=(15, 600), headers=HEADERS) as response:
         response.raise_for_status()
-        resumed = response.status_code == HTTPStatus.PARTIAL_CONTENT and existing > 0
-        mode = "ab" if resumed else "wb"
-        written = existing if resumed else 0
-        if resumed:
-            match = re.match(r"bytes \d+-\d+/(\d+)", response.headers.get("Content-Range", ""))
-            expected_total = int(match.group(1)) if match else None
-        else:
-            length = response.headers.get("Content-Length")
-            expected_total = int(length) if length is not None else None
-        with tmp_path.open(mode) as handle:
+        length = response.headers.get("Content-Length")
+        expected_total = int(length) if length is not None else None
+        written = 0
+        with tmp_path.open("wb") as handle:
             for chunk in response.iter_content(chunk_size=1024 * 1024):
                 if not chunk:
                     continue

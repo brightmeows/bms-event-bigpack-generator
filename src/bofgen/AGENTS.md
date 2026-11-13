@@ -9,7 +9,7 @@
 | `snapshot` | 快照加载、FINAL STRIKER 占位识别、冻结与元信息（覆盖前按日期备份历史基准） |
 | `select` | 候选评分、镜像判定、歧义标记与人工覆写（含 skip 排除），歧义清单标注已交付作品 |
 | `listing` | GDrive 文件夹列举（gdown） |
-| `download` | 各来源下载、断点续传、状态与报告重建 |
+| `download` | 各来源下载、状态与报告重建 |
 | `browser` | agent-browser 兜底下载（打开页面、点击下载控件、轮询落盘） |
 | `process` | 解压、按 BMS 命名、递归 HQ 化、原始包清理 |
 | `verify` | 逐作品校验与 WAV 编码识别 |
