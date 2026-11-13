@@ -76,6 +76,7 @@ uv run ty check
 - 三类型打包顺序：修订重解先行 → 类型包（`pack --type 1/2`）→ `pack --type 3` 最后；UPDATE 打包前从计划中剔除已随本批类型包交付的修订（重解先于类型打包即视为已交付，否则重复装包）。
 - 从归档解出基准做 sha512 差量比对时，清单根必须取解包出的作品子目录（相对路径与当前清单键对齐）；直接用解包根会让目录名前缀导致键全部错位，把整个作品误判为变更（2026-10-17 实测 30 个作品 2.75 GiB 假差量，真差量仅 15 个 0.38 GiB）。
 - UPDATE 包不表达删除与改名：应用或从包重建作品库后，按编号检查并删除改名作品残留的旧目录（2026-10-17 No.162 实锤）。
+- sabun 抓取结果缓存在暂存目录 `sabun-entries.json`，重跑不加 `--refresh` 会一直读旧缓存、漏掉新差分（2026-11-13 实锤：缓存停在 10/29，站点已有 11 月新帖）。
 - 新机接续按 README“新机接续”节执行：历史快照从 manbow-event-data 按冻结时点 commit 重放（`freeze.json` 的 sha256 锚定验证），overrides 随接续迁移；口径见 docs/requirement-append.md 第八节。
 - FINAL STRIKER LIST 的作品表要用真浏览器渲染后提取（agent-browser），readable 抓取只回 headline，拿不到表。
 - 数据源仓库每小时自动抓取出 PR，禁 merge commit 需 squash 合并；数据未到位时可 `gh workflow run update-hourly.yml -R brightmeows/manbow-event-data` 手动触发。
