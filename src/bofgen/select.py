@@ -405,8 +405,8 @@ def apply_overrides(table: SelectionTable, overrides: dict[str, object]) -> Sele
                 match.scored(url)
             picks.append(match)
         item.picks = picks
-        picked_urls = {c.url for c in picks}
-        item.fallbacks = [c for c in item.fallbacks if c.url not in picked_urls]
+        # 覆写 picks 是穷尽裁定，fallback 里的废弃包/专用包不能充当失败替补
+        item.fallbacks = []
         item.reasons = []
         item.notes = [*item.notes, "人工覆写" + (f"：{reason}" if reason else "")]
     return table
