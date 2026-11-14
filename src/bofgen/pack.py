@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .config import resolve_executable
 from .paths import Paths
-from .sabun import STELLA_BASE, load_plan
+from .sabun import STELLA_BASE, load_plan, prune_delivered
 from .select import Selection, SelectionTable
 from .snapshot import Snapshot, Work
 from .update import BASELINE_FILENAME, PLAN_FILENAME, UpdatePlan, changed_files, dir_manifest, load_baseline, packed_nos
@@ -500,6 +500,9 @@ def pack_sabun(
     if not build_root.is_dir():
         msg = f"SABUN 构建目录不存在：{build_root}；先运行 bofgen sabun 生成"
         raise FileNotFoundError(msg)
+    pruned = prune_delivered(build_root, load_archive_manifest(paths))
+    if pruned:
+        LOGGER.info("SABUN 增量剪枝：剔除与已交付归档一致的文件 %s 个", pruned)
     items = plan.get("entries", [])
     if not isinstance(items, list):
         msg = "SABUN 计划格式错误：entries 必须是列表"

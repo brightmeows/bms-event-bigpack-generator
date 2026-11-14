@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -12,6 +13,7 @@ import time
 import tomllib
 import unicodedata
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -391,3 +393,41 @@ def load_plan(paths: Paths) -> dict[str, object]:
         msg = f"缺少 SABUN 计划 {path}：先运行 bofgen sabun 生成"
         raise FileNotFoundError(msg)
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def prune_delivered(
+    build_root: Path,
+    manifest: dict[str, dict[str, dict[str, object]]],
+) -> int:
+    """把 build 树中与已交付 type 4 归档逐字节一致的文件剪掉（增量交付）。
+
+    剪枝基准是全部已交付 SABUN 归档的文件 CRC 并集：玩家按序应用全部历史包的假设下，
+    与任一已交付版本一致的内容都无需重复交付。返回剪掉的文件数；剪空的作品目录一并移除。
+    """
+    delivered: dict[str, tuple[str, int]] = {}
+    for archive_name, files in manifest.items():
+        if "-4-APPEND-SABUN-" not in archive_name or not archive_name.endswith(".7z"):
+            continue
+        for rel, meta in files.items():
+            if rel.endswith(".7z"):
+                continue
+            crc = str(meta.get("crc", ""))
+            size_value = meta.get("size")
+            size = size_value if isinstance(size_value, int) else 0
+            delivered[rel] = (crc, size)
+
+    pruned = 0
+    for path in sorted(build_root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        if path.is_file():
+            rel = path.relative_to(build_root).as_posix()
+            baseline = delivered.get(rel)
+            if baseline is None:
+                continue
+            data = path.read_bytes()
+            if f"{zlib.crc32(data) & 0xFFFFFFFF:08X}" == baseline[0] and len(data) == baseline[1]:
+                path.unlink()
+                pruned += 1
+        elif path.is_dir():
+            with contextlib.suppress(OSError):
+                path.rmdir()
+    return pruned
