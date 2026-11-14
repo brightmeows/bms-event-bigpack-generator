@@ -22,7 +22,7 @@ from .download import (
     write_reports_from_state,
 )
 from .listing import list_gdrive_folder
-from .pack import GIB, TYPE_REGISTRY
+from .pack import GIB, TYPE_REGISTRY, mark_archives_migrated
 from .pack import pack as run_pack
 from .paths import Paths, resolve_paths
 from .process import (
@@ -188,6 +188,22 @@ def cmd_process(args: argparse.Namespace) -> int:
     if failing:
         LOGGER.warning("失败作品：%s", ", ".join(f"No.{no}" for no in failing))
         LOGGER.warning("失败清单：%s", paths.staging / "processing-failed.md")
+    return 0
+
+
+def cmd_migrate(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    names = [name.strip() for name in args.archives if name.strip()]
+    results = mark_archives_migrated(paths, names)
+    rejected = 0
+    for name, note in results:
+        LOGGER.info("migrate %s：%s", name, note)
+        if note.startswith("拒绝"):
+            rejected += 1
+    if rejected:
+        LOGGER.error("migrate 完成，%s 个拒绝，%s 个成功", rejected, len(results) - rejected)
+        return 1
+    LOGGER.info("migrate 完成：%s 个全部标记 migrated", len(results))
     return 0
 
 
@@ -447,6 +463,9 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--baseline", help="基准快照路径；缺省取暂存目录里最新一份历史冻结快照")
     update.set_defaults(func=cmd_update_plan)
 
+    migrate = sub.add_parser("migrate", help="把已上传网盘的归档标记为 migrated（可从本机删除）")
+    migrate.add_argument("archives", nargs="+", help="归档名，如 BOF22-20261113-3-UPDATE-001-474.7z")
+    migrate.set_defaults(func=cmd_migrate)
     browser = sub.add_parser("browser", help="用 agent-browser 处理 OneDrive/MEGA/百度/蓝奏")
     browser.add_argument("--only", help="只处理指定作品编号，逗号分隔")
     browser.add_argument("--session", default="bofgen-browser", help="agent-browser 会话名")

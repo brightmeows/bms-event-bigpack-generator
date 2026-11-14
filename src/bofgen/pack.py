@@ -218,6 +218,59 @@ def _read_manifest_rows(paths: Paths) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def mark_archives_migrated(paths: Paths, names: list[str]) -> list[tuple[str, str]]:
+    """把归档标记为已迁出网盘（``migrated: true``），返回 (归档名, 处理说明)。
+
+    哈希以 SHA256SUMS 为权威：本地文件存在时先核对一致才标记；
+    本地缺失的归档必须已登记在历史清单（防把从未交付过的名字标成已迁移）。
+    """
+    sums = paths.packages_dir / "SHA256SUMS"
+    digests: dict[str, str] = {}
+    if sums.is_file():
+        for line in sums.read_text(encoding="utf-8").splitlines():
+            digest, _, name = line.strip().partition("  ")
+            if digest and name:
+                digests[name.strip()] = digest
+
+    path = paths.packages_dir / HISTORICAL_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    archives = data.get("archives")
+    if not isinstance(archives, list):
+        msg = f"历史归档清单格式错误：{path} 的 archives 必须是列表"
+        raise TypeError(msg)
+
+    results: list[tuple[str, str]] = []
+    changed = False
+    for name in names:
+        digest = digests.get(name)
+        if digest is None:
+            results.append((name, "拒绝：SHA256SUMS 未登记"))
+            continue
+        local = paths.packages_dir / name
+        if local.is_file():
+            actual = hashlib.sha256(local.read_bytes()).hexdigest()
+            if actual != digest:
+                results.append((name, "拒绝：本地文件哈希与 SHA256SUMS 不一致"))
+                continue
+        entry = next((item for item in archives if isinstance(item, dict) and item.get("name") == name), None)
+        if entry is None:
+            if not local.is_file():
+                results.append((name, "拒绝：本地缺失且未登记，无法核实"))
+                continue
+            archives.append({"name": name, "sha256": digest, "migrated": True})
+            results.append((name, "已登记并标记 migrated"))
+        else:
+            already = entry.get("migrated") is True
+            entry["sha256"] = digest
+            entry["migrated"] = True
+            results.append((name, "已是 migrated" if already else "已标记 migrated"))
+        changed = True
+    if changed:
+        data["archives"] = archives
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return results
+
+
 def load_historical_archives(paths: Paths) -> dict[str, str]:
     """读取用户确认过的历史归档清单：归档名 -> SHA-256。
 
