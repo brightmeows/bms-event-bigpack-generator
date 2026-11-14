@@ -86,6 +86,8 @@ SHA-256 都在清单里）。接续件：
 - 必迁：输出目录的 `manifest.csv`、`SHA256SUMS`、`historical-archives.json`，暂存目录的
   `archive-manifest.json`（归档文件级清单，`delta` 的差量基准，缺失时可从网盘取包现算）
   与 `selection-overrides.json`（人工裁定含事实性知识，是唯一不可重建的状态，必须随迁）
+- 可选：`freeze.json` 提供快照 sha256 与冻结日期；没有时用 `--freeze-sha`/`--freeze-date`
+  指定。`snapshot-<id>-<date>.toml` 历史基准可随迁，也可按需从 git 历史重放。
 - 归档按需从网盘取：只有重建某个已交付作品的目录时才需要覆盖它的历史包
   （按包名区间定位；`pack` 对 migrated 归档不要求本机存在）
 
@@ -94,18 +96,21 @@ SHA-256 都在清单里）。接续件：
 1. clone 后 `uv sync`，配置 `[paths]` 与 `[tools]`
 2. 接续件放入对应目录：manifest、SHA256SUMS、historical-archives.json 进大包输出目录，
    overrides 进暂存目录
-3. 重建快照：从 manbow-event-data 取打包时点 commit，导出 `events/<id>.toml` 与
+3. 自动接续：`bofgen adopt --source-repo ~/Codes/manbow-event-data` 先出计划，
+   确认后加 `--yes`。它会重放快照、按顺序解包、按 `_PACK.json` 清理改名与删除、
+   补齐交付状态并重跑基准与逐作品校验。下面是手动排查步骤
+4. 重建快照：从 manbow-event-data 取打包时点 commit，导出 `events/<id>.toml` 与
    `<id>.details.toml` 后 `bofgen snapshot --source/--details` 重放；`freeze.json`
    的 sha256 可与该 commit 内容比对验证。基准快照无需手工造：下次 `snapshot`
    刷新时自动备份本次冻结供 `update-plan` 缺省取用
-4. `uv run bofgen update-plan` 检出修订作品（此时目录缺失，基准清单为空，先忽略）；
+5. `uv run bofgen update-plan` 检出修订作品（此时目录缺失，基准清单为空，先忽略）；
    按检出编号从网盘取覆盖它们的历史包解出作品目录，按日期顺序叠 UPDATE 差量包
    （UPDATE 不表达删除与改名，解完按编号检查并删除改名作品的旧目录），
    再跑一次 `update-plan` 重写基准清单（检出幂等，基准必须基于重建后的目录，
    否则 UPDATE 差量会失真成全量）
-5. `download --force --only <修订编号>` 与 `process --only <修订编号> --force-reunpack`
+6. `download --force --only <修订编号>` 与 `process --only <修订编号> --force-reunpack`
    重解修订；新作品照常 `download`/`process`
-6. `uv run bofgen select` 沿用 overrides 后照常流水线；`pack --type 1` 自动排除
+7. `uv run bofgen select` 沿用 overrides 后照常流水线；`pack --type 1` 自动排除
    已打包编号，新 FS 组用 `pack --type 2 --only`，修订归 `pack --type 3`
 
 验收口径见 `docs/requirement-append.md` 第八节。
@@ -160,6 +165,7 @@ seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
 - 状态与清单文件逐文件原子写；`pack` 的归档先写临时文件、校验通过再换入，`manifest.csv`、`SHA256SUMS`、`archive-manifest.json` 缺记录时下次出包自动按归档补齐。
 - `process` 解包在同盘暂存目录完成命名、HQ 化与校验，旧目录备份后换名，失败自动还原；下载时 zip 查尾、7z/rar 用 `7z l` 校验，存量坏包移到 `cache/invalid-raw/`。
 - 归档根直挂作品目录，作品目录名为 `<编号>. <标题> [<艺术家>]`（由 BMS 文件内容生成）
+- UPDATE 与 SABUN 归档根带 `_PACK.json`：记录变更文件、删除与改名，应用或接续时可据此清理；type 1/2 不带。
 - 单包压缩前大小严格小于 4GiB（默认），单作品自身超限时独占一包
 - 包名格式 `<event>-<date>-<type_order>-<type>-<startno>-<endno>.7z`
 - 包名区间按类型全序号：type 1 首包接续第一组末端（当前 197），type 2 首包 001；历史层保留原名

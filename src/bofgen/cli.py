@@ -10,6 +10,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from .adopt import adopt as run_adopt
 from .browser import DEFAULT_AGENT_BROWSER, download_name, fetch_via_browser, move_download, reset_session
 from .config import ConfigError, resolve_executable
 from .delta import delta as run_delta
@@ -376,6 +377,34 @@ def cmd_migrate(args: argparse.Namespace) -> int:
         LOGGER.error("migrate 完成，%s 个拒绝，%s 个成功", rejected, len(results) - rejected)
         return 1
     LOGGER.info("migrate 完成：%s 个全部标记 migrated", len(results))
+    return 0
+
+
+def cmd_adopt(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    try:
+        summary = run_adopt(
+            paths,
+            source_repo=Path(args.source_repo).expanduser() if args.source_repo else None,
+            target_sha=args.freeze_sha or "",
+            target_date=args.freeze_date or "",
+            apply=args.yes,
+            verify=not args.no_verify,
+            replay=not args.no_snapshot,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        LOGGER.error("%s", exc)
+        return 2
+    archives = summary.get("archives")
+    archive_count = len(archives) if isinstance(archives, list) else 0
+    LOGGER.info(
+        "接续%s：%s 个归档，%s 个作品",
+        "完成" if args.yes else "计划",
+        archive_count,
+        summary["works"],
+    )
+    if summary.get("failing"):
+        return 1
     return 0
 
 
@@ -962,6 +991,16 @@ def build_parser() -> argparse.ArgumentParser:
     migrate = sub.add_parser("migrate", help="把已上传网盘的归档标记为 migrated（可从本机删除）")
     migrate.add_argument("archives", nargs="+", help="归档名，如 BOF22-20261113-3-UPDATE-001-474.7z")
     migrate.set_defaults(func=cmd_migrate)
+
+    adopt = sub.add_parser("adopt", help="新机接续：校验归档、重放快照并重建作品库（默认 dry-run）")
+    adopt.add_argument("--source-repo", help="manbow-event-data 仓库路径，缺省 ~/Codes/manbow-event-data")
+    adopt.add_argument("--freeze-sha", help="目标冻结快照的 sha256，缺省读 freeze.json")
+    adopt.add_argument("--freeze-date", help="目标冻结日期 YYYYMMDD，缺省读 freeze.json")
+    adopt.add_argument("--yes", action="store_true", help="执行重建；缺省只打印计划")
+    adopt.add_argument("--no-verify", action="store_true", help="跳过归档 SHA-256 核对")
+    adopt.add_argument("--no-snapshot", action="store_true", help="跳过快照重放（已冻结时用）")
+    adopt.set_defaults(func=cmd_adopt)
+
     update = sub.add_parser("update", help="一轮更新一次到位：同步→冻结→裁定→下载→重解→type 3/4，失败即停可续传")
     update.add_argument("--source", help="来源 152.toml 路径（同 snapshot）")
     update.add_argument("--details", help="来源 152.details.toml 路径（同 snapshot）")

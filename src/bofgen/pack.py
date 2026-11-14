@@ -42,6 +42,8 @@ UPDATE_BUILD_DIRNAME = "update-build"
 SABUN_PACK_DIRNAME = "sabun-pack"
 HISTORICAL_FILENAME = "historical-archives.json"
 ARCHIVE_MANIFEST_FILENAME = "archive-manifest.json"
+PACK_METADATA_FILENAME = "_PACK.json"
+PACK_METADATA_VERSION = 1
 EMPTY_CRC = "00000000"
 ARCHIVE_NAME_RE = re.compile(
     r"^(?P<event>.+?)-(?P<date>\d{8})-(?P<order>\d)-(?P<type>[A-Z-]+)-(?P<start>\d{3})-(?P<end>\d{3})\.7z$"
@@ -164,11 +166,105 @@ def archive_name(event: str, date: str, pack_type: int, start: int, end: int) ->
     return f"{event}-{date}-{pack_type}-{TYPE_REGISTRY[pack_type]}-{start:03d}-{end:03d}.7z"
 
 
-def create_archive(paths: Paths, archive: Path, group: list[WorkEntry], root: Path | None = None) -> None:
+def work_metadata(
+    entry: WorkEntry,
+    files: list[str],
+    deleted: list[str] | None = None,
+    renamed_from: str = "",
+) -> dict[str, object]:
+    return {
+        "no": entry.work.no,
+        "dir": entry.dir_name,
+        "files": sorted(files),
+        "deleted": sorted(deleted or []),
+        "renamed_from": renamed_from,
+    }
+
+
+def archive_metadata(
+    archive: Path,
+    pack_type: int,
+    start: int,
+    end: int,
+    works: list[dict[str, object]],
+) -> dict[str, object]:
+    match = ARCHIVE_NAME_RE.match(archive.name)
+    return {
+        "version": PACK_METADATA_VERSION,
+        "archive": archive.name,
+        "type": pack_type,
+        "type_name": TYPE_REGISTRY.get(pack_type, ""),
+        "date": match.group("date") if match else "",
+        "range": [start, end],
+        "works": sorted(works, key=lambda item: int(str(item["no"]))),
+    }
+
+
+def latest_delivered_files(manifest: dict[str, dict[str, dict[str, object]]], no: int) -> tuple[str, set[str]]:
+    """作品在已交付归档里的目录名与文件集合。
+
+    以最新 type 1/2 基础包为起点，并入同日期及之后的 UPDATE；
+    SABUN 是第三方差分，不作为本体删除基准。
+    """
+    entries: list[tuple[str, int, str, set[str]]] = []
+    prefix = f"{no}."
+    for name, files in manifest.items():
+        match = ARCHIVE_NAME_RE.match(name)
+        if match is None or match.group("order") == str(SABUN_PACK_TYPE):
+            continue
+        top = ""
+        rels: set[str] = set()
+        for path in files:
+            first, sep, rel = path.partition("/")
+            if sep and first.startswith(prefix):
+                top = first
+                rels.add(rel)
+        if top:
+            entries.append((match.group("date"), int(match.group("order")), top, rels))
+    if not entries:
+        return "", set()
+    bases = [entry for entry in entries if entry[1] in {1, 2}]
+    base = max(bases or entries, key=lambda entry: (entry[0], entry[1]))
+    delivered: set[str] = set()
+    for date, order, _top, rels in entries:
+        if (date, order) >= (base[0], base[1]):
+            delivered.update(rels)
+    return base[2], delivered
+
+
+def read_pack_metadata(archive: Path, seven_zip: str) -> dict[str, object] | None:
+    """从归档里读 `_PACK.json`；旧包没有时返回 None。"""
+    result = subprocess.run(
+        [seven_zip, "e", "-so", str(archive), PACK_METADATA_FILENAME],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def create_archive(
+    paths: Paths,
+    archive: Path,
+    group: list[WorkEntry],
+    root: Path | None = None,
+    metadata: dict[str, object] | None = None,
+) -> None:
     # 先写临时归档，校验通过再换入；重建失败不会留下半截或旧条目
     archive.parent.mkdir(parents=True, exist_ok=True)
     temporary = archive.with_name(f".{archive.name}.part")
     temporary.unlink(missing_ok=True)
+    root_path = root if root is not None else paths.event_dir
+    metadata_path = root_path / PACK_METADATA_FILENAME
+    metadata_path.unlink(missing_ok=True)
+    if metadata is not None:
+        write_json_atomic(metadata_path, metadata)
     command = [
         resolve_executable(paths.tools.seven_zip, DEFAULT_SEVEN_ZIP),
         "a",
@@ -178,16 +274,19 @@ def create_archive(paths: Paths, archive: Path, group: list[WorkEntry], root: Pa
         "-bso0",
         "-bsp0",
         str(temporary),
+        *([PACK_METADATA_FILENAME] if metadata is not None else []),
         *[entry.dir_name for entry in group],
     ]
     LOGGER.info("创建归档 %s（%s 个作品）", archive.name, len(group))
     try:
-        subprocess.run(command, cwd=root if root is not None else paths.event_dir, check=True)
+        subprocess.run(command, cwd=root_path, check=True)
         verify_archive(paths, temporary, group, archive_label=str(temporary))
         temporary.replace(archive)
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
+    finally:
+        metadata_path.unlink(missing_ok=True)
 
 
 def verify_archive(paths: Paths, archive: Path, group: list[WorkEntry], archive_label: str | None = None) -> None:
@@ -200,7 +299,10 @@ def verify_archive(paths: Paths, archive: Path, group: list[WorkEntry], archive_
             relative = line[len("Path = ") :]
             if relative == label:  # 归档自身也列在头部，跳过
                 continue
-            tops.add(relative.split("/")[0])
+            top = relative.split("/")[0]
+            if top == PACK_METADATA_FILENAME:
+                continue
+            tops.add(top)
     expected = {entry.dir_name for entry in group}
     missing = expected - tops
     if missing:
@@ -555,12 +657,15 @@ def manifest_row(archive: Path, entry: WorkEntry) -> list[str | int]:
     ]
 
 
-def write_manifest(paths: Paths, groups: list[list[WorkEntry]], archives: list[Path], date: str) -> None:
+def emit_archives(paths: Paths, groups: list[list[WorkEntry]], archives: list[Path]) -> None:
+    """归档落盘后的统一收尾：清单、SHA 与归档文件级清单。"""
     new_rows: list[list[str | int]] = [
         manifest_row(archive, entry) for group, archive in zip(groups, archives, strict=True) for entry in group
     ]
     _merge_manifest_rows(paths, new_rows)
     LOGGER.info("清单：%s（追加 %s 行）", paths.packages_dir / "manifest.csv", len(new_rows))
+    write_sha256sums(paths, archives)
+    append_archive_manifest(paths, archives)
 
 
 def write_sha256sums(paths: Paths, archives: list[Path]) -> None:
@@ -594,7 +699,7 @@ def _parse_slt_entries(text: str, archive: str) -> dict[str, dict[str, object]]:
 
     def flush() -> None:
         path = cur.get("Path", "")
-        if not path or path == archive or cur.get("Attributes", "").startswith("D"):
+        if not path or path == archive or Path(path).name == archive or cur.get("Attributes", "").startswith("D"):
             return
         crc = cur.get("CRC", "").strip().upper() or EMPTY_CRC
         entries[path] = {"crc": crc, "size": int(cur.get("Size", "0") or 0)}
@@ -757,15 +862,22 @@ def pack_sabun(
     )
     if dry_run:
         return summary
+    metadata_by_archive: dict[str, dict[str, object]] = {}
+    for (start, end), group, archive in zip(ranges, groups, archives, strict=True):
+        works = [
+            work_metadata(
+                entry,
+                sorted(
+                    path.relative_to(entry.dir_path).as_posix() for path in entry.dir_path.rglob("*") if path.is_file()
+                ),
+            )
+            for entry in group
+        ]
+        metadata_by_archive[archive.name] = archive_metadata(archive, SABUN_PACK_TYPE, start, end, works)
     for archive, group in zip(archives, groups, strict=True):
-        create_archive(paths, archive, group, root=pack_root)
+        create_archive(paths, archive, group, root=pack_root, metadata=metadata_by_archive[archive.name])
         verify_archive(paths, archive, group)
-    new_rows = [
-        manifest_row(archive, entry) for group, archive in zip(groups, archives, strict=True) for entry in group
-    ]
-    _merge_manifest_rows(paths, new_rows)
-    write_sha256sums(paths, archives)
-    append_archive_manifest(paths, archives)
+    emit_archives(paths, groups, archives)
     shutil.rmtree(pack_root, ignore_errors=True)
     summary["archives"] = [archive.name for archive in archives]
     return summary
@@ -845,9 +957,7 @@ def pack(
         else:
             create_archive(paths, archive, group)
         verify_archive(paths, archive, group)
-    write_manifest(paths, groups, archives, snapshot.date)
-    write_sha256sums(paths, archives)
-    append_archive_manifest(paths, archives)
+    emit_archives(paths, groups, archives)
     summary["archives"] = [archive.name for archive in archives]
     if (paths.staging / "pack-blocked.json").is_file():
         (paths.staging / "pack-blocked.json").unlink()
@@ -960,19 +1070,31 @@ def pack_update(
             len(group),
             sum(entry.size for entry in group) / GIB,
         )
+    metadata_by_archive: dict[str, dict[str, object]] = {}
+    for (start, end), group, archive in zip(ranges, groups, archives, strict=True):
+        works: list[dict[str, object]] = []
+        for entry in group:
+            no = entry.work.no
+            baseline_entry = baseline.get(str(no), {})
+            baseline_files_raw = baseline_entry.get("files", {})
+            baseline_files = set(baseline_files_raw) if isinstance(baseline_files_raw, dict) else set()
+            current_files = {
+                path.relative_to(entry.dir_path).as_posix() for path in entry.dir_path.rglob("*") if path.is_file()
+            }
+            old_dir = str(baseline_entry.get("dir", ""))
+            renamed_from = old_dir if old_dir and old_dir != entry.dir_name else ""
+            works.append(
+                work_metadata(entry, changed_by_no.get(no, []), sorted(baseline_files - current_files), renamed_from)
+            )
+        metadata_by_archive[archive.name] = archive_metadata(archive, UPDATE_PACK_TYPE, start, end, works)
     if dry_run:
         summary["archives"] = [archive.name for archive in archives]
         return summary
     paths.packages_dir.mkdir(parents=True, exist_ok=True)
     for group, archive in zip(groups, archives, strict=True):
-        create_archive(paths, archive, group, root=build_root)
+        create_archive(paths, archive, group, root=build_root, metadata=metadata_by_archive[archive.name])
         verify_archive(paths, archive, group)
-    new_rows = [
-        manifest_row(archive, entry) for group, archive in zip(groups, archives, strict=True) for entry in group
-    ]
-    _merge_manifest_rows(paths, new_rows)
-    write_sha256sums(paths, archives)
-    append_archive_manifest(paths, archives)
+    emit_archives(paths, groups, archives)
     shutil.rmtree(build_root, ignore_errors=True)
     summary["archives"] = [archive.name for archive in archives]
     return summary

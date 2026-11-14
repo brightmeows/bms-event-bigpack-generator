@@ -504,3 +504,24 @@ round；`gates.blockers` 列出下载失败、处理失败与未交付作品的�
 
 验证：`ruff`、`ty`、`pytest` 全绿；新增错误分类、失败集合、override 校验与
 status JSON 门禁用例。
+
+## 十九、鲁棒性改造批 4：出包收敛、包内清单与接续（2026-11-14）
+
+`pack`、`pack_update`、`pack_sabun` 与 `delta` 的出包尾部收敛为
+`pack.emit_archives`：统一写 manifest 行、`SHA256SUMS` 与 `archive-manifest.json`。
+
+UPDATE 与 SABUN 归档根新增 `_PACK.json`（version 1）：记录归档名、type、date、
+起止编号，以及每个作品的 `files`、`deleted`、`renamed_from`。`files` 是本包实际
+装变更文件，`deleted` 是应用后应删除的旧文件，`renamed_from` 是标题变化前的目录名。
+删除与改名基准取作品的最新 type 1/2 基础包及同日期之后的 UPDATE；SABUN 不作为
+本体删除基准。type 1/2 不带清单，`verify` 忽略归档根的 `_PACK.json`。
+
+新增 `bofgen adopt`：默认 dry-run，校验输出目录的 manifest/SHA/历史清单与本地归档
+SHA-256（`--no-verify` 可跳过），按 freeze.json 的 sha256 或日期从
+manbow-event-data 的 git 历史重放快照，按“基础包、UPDATE、SABUN”顺序解包；
+有 `_PACK.json` 时删除 deleted 文件并清掉 renamed_from 旧目录，旧包无清单时按最新
+顶层目录清理同编号改名残留。执行后补齐交付状态、重跑 update-plan 基准并逐作品校验。
+`--yes` 才写盘，`--no-snapshot` 跳过重放。真实作品库有同名目录时 dry-run 会提示。
+
+验证：`ruff`、`ty`、`pytest` 全绿；新增最新交付基准、`_PACK.json` 清理与改名残留
+用例。`adopt` 的 git 重放与 7z 解包仍需真环境演练，未纳入离线用例。

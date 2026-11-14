@@ -20,6 +20,7 @@
 | `delta` | 归档清单对账（当前目录减去已交付清单），一次产出 type 1/2/3 更新包 |
 | `sabun` | Stella 差分抓取、下载、BMS 标题匹配与作品目录整理（type 4） |
 | `pack` | 4GiB 切分、`--type` 四类型（1 增量/2 FS/3 UPDATE 差量/4 SABUN）、7z 创建与校验、清单与 SHA-256 追加 |
+| `adopt` | 新机接续：接续件校验、快照 git 历史重放、归档顺序解包、`_PACK.json` 清理、基线与校验重建 |
 | `cli` | 子命令入口与参数解析 |
 
 ## 契约
@@ -29,6 +30,7 @@
 - `download` 在下载层校验 zip 尾部与 7z/rar 列表结构；存量 raw 跳过前复检，坏包移到 `cache/invalid-raw/`。`process` 在 `event_dir.parent/.bofgen-staging/<event>/<no>/` 完成解包、命名、HQ 化与校验，旧目录备份后换名，失败自动还原。
 - `pack`/`delta` 启动时补齐本地归档缺失的 `SHA256SUMS`、`manifest.csv` 与 `archive-manifest.json` 记录；`manifest` 缺行按归档顶层目录重建最小记录。
 - `pack --type 4` 在 `sabun-pack` 副本上剪枝后出包，`sabun-build` 原树保留，出包失败可重跑。
+- UPDATE 与 SABUN 归档根带 `_PACK.json`（`version`、归档名、type、date、range、works 的 files/deleted/renamed_from）；type 1/2 不带，`verify` 忽略该文件。删除与改名基准取最新基础包加后续 UPDATE，SABUN 不作为本体删除基准。
 - 退出码：`0` 完成或仅剩浏览器待办，`1` 逐作品失败或门禁未通过，`3` 存在未裁定歧义；`update` 按退出码逐步停止。
 - 下载错误类型固定为 quota/rate_limit/auth/html/truncated/network/not_found/disk/browser/unknown，`retry-failed` 默认只重跑 network 与 truncated，旧状态无类型记 unknown。
 - `status --json` 输出 `schema_version`、snapshot、counts、works、gates 与 round；门禁阻断项来自下载失败、处理失败与未交付作品的目录缺失。

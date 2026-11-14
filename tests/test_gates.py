@@ -10,16 +10,18 @@ from pathlib import Path
 import pytest
 import requests
 
+from bofgen import adopt as adopt_module
 from bofgen import cli as cli_module
 from bofgen import delta as delta_module
 from bofgen import download as download_module
 from bofgen import pack as pack_module
 from bofgen import process as process_module
+from bofgen.adopt import ArchivePlan, apply_metadata, cleanup_renamed_dirs
 from bofgen.cli import _blocking_ambiguous
 from bofgen.config import Tools
 from bofgen.delta import missing_required_dirs
 from bofgen.download import WorkDownload, failed_works_by_kind
-from bofgen.pack import register_historical_archives
+from bofgen.pack import latest_delivered_files, register_historical_archives
 from bofgen.paths import Paths
 from bofgen.round import load_round, mark_done, set_phase, sync_round
 from bofgen.select import Selection, SelectionTable
@@ -331,7 +333,7 @@ def test_sabun_pack_prunes_a_copy_and_keeps_build_tree(tmp_path: Path, monkeypat
     monkeypatch.setattr(
         pack_module,
         "create_archive",
-        lambda _paths, archive, _group, root=None: archive.write_bytes(b"archive"),
+        lambda _paths, archive, _group, root=None, metadata=None: archive.write_bytes(b"archive"),
     )
     monkeypatch.setattr(pack_module, "verify_archive", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(pack_module, "_merge_manifest_rows", lambda *_args, **_kwargs: None)
@@ -426,3 +428,89 @@ def test_status_json_reports_gate_blockers(
     assert payload["counts"]["works"] == 1
     assert payload["gates"]["packable"] is False
     assert payload["gates"]["blockers"]["missing_dirs"] == [1]
+
+
+def test_latest_delivered_files_uses_latest_base_and_later_updates() -> None:
+    manifest: dict[str, dict[str, dict[str, object]]] = {
+        "BOF22-20261101-1-NEW-GENERAL-001-001.7z": {
+            "1. Old [Artist]/song.bms": {"crc": "AAAAAAAA", "size": 1},
+            "1. Old [Artist]/old.txt": {"crc": "BBBBBBBB", "size": 1},
+        },
+        "BOF22-20261102-3-UPDATE-001-001.7z": {
+            "1. Old [Artist]/new.txt": {"crc": "CCCCCCCC", "size": 1},
+        },
+        "BOF22-20261103-1-NEW-GENERAL-001-001.7z": {
+            "1. New [Artist]/song.bms": {"crc": "DDDDDDDD", "size": 1},
+        },
+    }
+
+    assert latest_delivered_files(manifest, 1) == ("1. New [Artist]", {"song.bms"})
+
+
+def test_apply_metadata_cleans_renamed_and_deleted(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    old_dir = paths.event_dir / "1. Old [Artist]"
+    new_dir = paths.event_dir / "1. New [Artist]"
+    old_dir.mkdir(parents=True)
+    new_dir.mkdir(parents=True)
+    (new_dir / "stale.txt").write_text("stale", encoding="utf-8")
+    metadata: dict[str, object] = {
+        "works": [
+            {
+                "no": 1,
+                "dir": new_dir.name,
+                "files": ["song.bms"],
+                "deleted": ["stale.txt"],
+                "renamed_from": old_dir.name,
+            }
+        ]
+    }
+
+    apply_metadata(paths, metadata)
+
+    assert not old_dir.exists()
+    assert not (new_dir / "stale.txt").exists()
+
+
+def test_cleanup_renamed_dirs_keeps_latest_top(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    old_dir = paths.event_dir / "1. Old [Artist]"
+    new_dir = paths.event_dir / "1. New [Artist]"
+    old_dir.mkdir(parents=True)
+    new_dir.mkdir(parents=True)
+    plan = ArchivePlan(path=new_dir, name="test.7z", date="20261114", order=1, tops={1: new_dir.name}, metadata=None)
+
+    assert cleanup_renamed_dirs(paths, [plan]) == [1]
+    assert not old_dir.exists()
+    assert new_dir.exists()
+
+
+def test_adopt_dry_run_reports_plan_without_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = _paths(tmp_path)
+    paths.staging.mkdir(parents=True)
+    paths.packages_dir.mkdir(parents=True)
+    paths.event_dir.mkdir(parents=True)
+    for name in ("manifest.csv", "SHA256SUMS", "historical-archives.json"):
+        (paths.packages_dir / name).write_text("{}" if name.endswith(".json") else "", encoding="utf-8")
+    (paths.staging / "freeze.json").write_text(json.dumps({"sha256": "a" * 64, "date": "20261114"}), encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    archive = paths.packages_dir / "BOF22-20261114-1-NEW-GENERAL-001-001.7z"
+    plan = ArchivePlan(
+        path=archive,
+        name=archive.name,
+        date="20261114",
+        order=1,
+        tops={1: "1. Test [Artist]"},
+        metadata=None,
+    )
+    monkeypatch.setattr(adopt_module, "archive_plan", lambda _paths: [plan])
+    monkeypatch.setattr(adopt_module, "verify_archives", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(adopt_module, "find_snapshot_commit", lambda *_args: ("abc123", b"content", None))
+
+    summary = adopt_module.adopt(paths, source_repo=repo, apply=False)
+
+    assert summary["applied"] is False
+    assert summary["works"] == 1
+    assert summary["snapshot_commit"] == "abc123"
+    assert not (paths.event_dir / "1. Test [Artist]").exists()

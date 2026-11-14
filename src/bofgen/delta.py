@@ -30,21 +30,21 @@ from .pack import (
     DEFAULT_SEVEN_ZIP,
     GIB,
     WorkEntry,
-    _merge_manifest_rows,
-    append_archive_manifest,
     archive_manifest_of,
+    archive_metadata,
     archive_name,
     archive_ranges,
     assert_archives_present,
     assert_targets_not_historical,
     create_archive,
+    emit_archives,
     frozen_date,
+    latest_delivered_files,
     load_archive_manifest,
-    manifest_row,
     save_archive_manifest,
     split_works,
     verify_archive,
-    write_sha256sums,
+    work_metadata,
 )
 from .pack import (
     pack as run_pack,
@@ -382,17 +382,20 @@ def delta(
         ranges = archive_ranges(groups, snapshot.min_no, None)
         update_archives = [paths.packages_dir / archive_name(paths.event, date, 3, start, end) for start, end in ranges]
         assert_targets_not_historical(update_archives, historical)
+        metadata_by_archive: dict[str, dict[str, object]] = {}
+        for (start, end), group, archive in zip(ranges, groups, update_archives, strict=True):
+            works: list[dict[str, object]] = []
+            for entry in group:
+                no = entry.work.no
+                old_dir, delivered = latest_delivered_files(manifest, no)
+                deleted = sorted(delivered - set(dir_files[no]))
+                renamed_from = old_dir if old_dir and old_dir != entry.dir_name else ""
+                works.append(work_metadata(entry, update[no], deleted, renamed_from))
+            metadata_by_archive[archive.name] = archive_metadata(archive, 3, start, end, works)
         for group, archive in zip(groups, update_archives, strict=True):
-            create_archive(paths, archive, group, root=build_root)
+            create_archive(paths, archive, group, root=build_root, metadata=metadata_by_archive[archive.name])
             verify_archive(paths, archive, group)
-        new_rows = [
-            manifest_row(archive, entry)
-            for group, archive in zip(groups, update_archives, strict=True)
-            for entry in group
-        ]
-        _merge_manifest_rows(paths, new_rows)
-        write_sha256sums(paths, update_archives)
-        append_archive_manifest(paths, update_archives)
+        emit_archives(paths, groups, update_archives)
         shutil.rmtree(build_root, ignore_errors=True)
         produced += update_archives
 

@@ -74,6 +74,8 @@ ignore = [
 # 豁免逐文件登记：CLI 子命令与打包流程的分支/语句数较多，拆分风险大于收益。
 # 新增豁免必须在本表登记并写明理由。
 [tool.ruff.lint.per-file-ignores]
+# adopt 串起接续校验、快照重放、解包、清理与基准重建，拆散会破坏顺序。
+"src/bofgen/adopt.py" = ["PLR0912", "PLR0913", "PLR0915", "PLR0917"]
 # TRY400：main 捕获的 ConfigError 是用户配置问题，打日志无需堆栈。
 # PLR0911：cmd_update 编排层每步失败即停，多返回就是流程语义本身。
 "src/bofgen/cli.py" = ["PLR0911", "PLR0912", "PLR0915", "TRY400"]
