@@ -60,6 +60,23 @@ MIRROR_LABEL_SIMILARITY = 0.5
 # 判定并列至少需要两个候选
 TIE_MIN_COUNT = 2
 
+# 实锤废弃标注：作者明示不要使用的链接，降为备用（20261113 轮 78/472/181/327 案例）
+DEPRECATED_TOKENS = ("not recommended", "使用しないでください", "legacy", "old")
+# 实锤附件标注：供已有本体的玩家补差的包，不与主包竞争；是否合并由人工裁定
+# （251 BGA単体、222 KEY ONLY、174 譜面単体、115 追加パッチ、100 修正差分、15 追加譜面、60 差分追加、78 chart append）
+ATTACHMENT_TOKENS = (
+    "key only",
+    "bga単体",
+    "譜面単体",
+    "追加譜面",
+    "追加パッチ",
+    "修正差分",
+    "追加キー音",
+    "差分追加",
+    "chart append",
+)
+VERSION_RE = re.compile(r"(?<![a-z0-9])(?:ver\.?\s*|v)(\d+(?:\.\d+)?)(?![a-z0-9])")
+
 
 def _has_token(text: str, token: str) -> bool:
     return re.search(rf"(?<![a-z]){re.escape(token)}(?![a-z])", text) is not None
@@ -133,6 +150,12 @@ def mirror_like(candidates: list[Candidate]) -> bool:
     return True
 
 
+def _label_version(candidate: Candidate) -> float | None:
+    """取 label 中最高版本号（ver1.2 / v2）；无版本返回 None。"""
+    matches = VERSION_RE.findall(candidate.label.lower())
+    return max(float(m) for m in matches) if matches else None
+
+
 @dataclass
 class Candidate:
     label: str
@@ -145,6 +168,8 @@ class Candidate:
     lq: int = 0
     mirror: bool = False
     chart: bool = False
+    attach: bool = False
+    deprecated: bool = False
 
     @property
     def rank(self) -> int:
@@ -176,6 +201,8 @@ class Candidate:
             self.chart = True
         if any(token in lowered for token in MIRROR_TOKENS):
             self.mirror = True
+        self.attach = any(token in lowered for token in ATTACHMENT_TOKENS)
+        self.deprecated = not self.attach and any(token in lowered for token in DEPRECATED_TOKENS)
 
     def key(self, max_label: int = 100) -> str:
         label = self.label if len(self.label) <= max_label else self.label[: max_label - 1] + "…"
@@ -275,15 +302,31 @@ def select_work(work: Work, list_folder: Callable[[str], list[tuple[str, str]]] 
     active = [c for c in candidates if not c.mirror] or candidates
     mirrors = [c for c in candidates if c.mirror]
 
-    content_known = [c for c in active if c.audio > 0 or c.video > 0]
-    quality_known = [c for c in active if c.hq > 0 or c.lq > 0]
+    # 实锤废弃标注降为备用；附件类不吃废弃降级（如 PMS 差分标题里的 Good Old Days），走歧义列示
+    deprecated = [c for c in active if c.deprecated]
+    if deprecated and len(active) > len(deprecated):
+        active = [c for c in active if not c.deprecated]
+        notes.append("废弃标注候选降为备用：" + "；".join(c.label[:40] for c in deprecated))
+
+    # 同作品多版本只取最高版本，低版本降为备用（203 ver1.0/ver1.1、174 ver1.0/ver1.1 案例）
+    versions = [(v, c) for c in active if (v := _label_version(c)) is not None]
+    if versions:
+        max_ver = max(v for v, _ in versions)
+        lower = [c for v, c in versions if v < max_ver]
+        if lower:
+            demoted_urls = {c.url for c in lower}
+            active = [c for c in active if c.url not in demoted_urls]
+            notes.append("低版本候选降为备用：" + "；".join(c.label[:40] for c in lower))
+
+    content_known = [c for c in active if not c.attach and (c.audio > 0 or c.video > 0)]
+    quality_known = [c for c in active if not c.attach and (c.hq > 0 or c.lq > 0)]
     if work.size_kb is not None and work.size_kb < LOW_SIZE_KB:
         reasons.append(f"声明大小仅 {work.size_kb:.0f} KB，疑似占位或残缺")
 
-    chart_packs = [c for c in active if c.chart]
+    chart_packs = [c for c in active if c.chart and not c.attach]
     if chart_packs:
         picks = chart_packs[:]
-        rest_known = [c for c in active if not c.chart and (c.audio > 0 or c.video > 0)]
+        rest_known = [c for c in active if not c.chart and not c.attach and (c.audio > 0 or c.video > 0)]
         if rest_known:
             best_audio = max((c for c in rest_known if c.audio > 0), key=lambda c: _role_key(c, "audio"), default=None)
             best_video = max((c for c in rest_known if c.video > 0), key=lambda c: _role_key(c, "video"), default=None)
@@ -351,6 +394,11 @@ def select_work(work: Work, list_folder: Callable[[str], list[tuple[str, str]]] 
         picks = []
         fallbacks = active + mirrors
         reasons.append("多个候选且无法识别内容或质量，无法确定主包")
+
+    # 附件类不进 picks；存在待裁定的合并类附件时列歧义交人工（A2：合并与否是内容决策）
+    pending_attachments = [c for c in active if c.attach and c.url not in {p.url for p in picks}]
+    if pending_attachments:
+        reasons.append("附件类候选待裁定合并：" + "；".join(c.label[:60] for c in pending_attachments))
 
     return Selection(work=work, picks=picks, fallbacks=fallbacks, reasons=reasons, notes=notes)
 

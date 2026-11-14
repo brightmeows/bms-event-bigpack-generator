@@ -83,6 +83,8 @@ ignore = [
 # process_all 的处理选项参数逐步累积（重转/重解），拆对象风险大于收益。
 "src/bofgen/process.py" = ["PLR0913", "PLR0917"]
 "src/bofgen/select.py" = ["PLR0912", "PLR0915"]
+# fixtures 是真快照 addr 数据原样入档，URL 与日文标签超长属数据特性，不折行。
+"tests/fixtures_20261113.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["bofgen"]
@@ -99,6 +101,10 @@ python-version = "3.12"
 
 [dependency-groups]
 dev = [
+    "pytest>=8.0",
     "ruff>=0.17.0",
     "ty>=0.0.86",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
