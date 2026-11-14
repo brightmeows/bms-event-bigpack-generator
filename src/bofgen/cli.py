@@ -15,8 +15,11 @@ from .config import ConfigError, resolve_executable
 from .delta import delta as run_delta
 from .download import (
     BROWSER_KINDS,
+    ERROR_KINDS,
+    RETRYABLE_ERROR_KINDS,
     WorkDownload,
     download_selections,
+    failed_works_by_kind,
     load_state,
     save_state,
     summarize,
@@ -39,13 +42,24 @@ from .round import (
     PHASE_PACKED,
     PHASE_PLANNED,
     PHASE_PROCESSED,
+    load_round,
     mark_done,
     set_phase,
     sync_round,
 )
 from .sabun import build_tree, download_entries, fetch_entries, match_entries, save_plan
-from .select import Selection, SelectionTable, apply_overrides, build_table, write_ambiguous_md, write_csv
+from .select import (
+    Selection,
+    SelectionTable,
+    apply_overrides,
+    build_table,
+    parse_candidates,
+    select_work,
+    write_ambiguous_md,
+    write_csv,
+)
 from .snapshot import Snapshot, freeze, load_snapshot
+from .state import write_json_atomic
 from .update import BASELINE_FILENAME, PLAN_FILENAME, latest_baseline_snapshot, packed_nos, plan_updates, write_baseline
 from .verify import find_raw_files, find_work_dir
 
@@ -98,6 +112,11 @@ def _work_status(works: dict[str, object], no: int) -> str:
     return str(info.get("status", "")) if isinstance(info, dict) else ""
 
 
+def _work_info(works: dict[str, object], no: int) -> dict[str, object]:
+    info = works.get(str(no))
+    return info if isinstance(info, dict) else {}
+
+
 def cmd_snapshot(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     source = Path(args.source) if args.source else paths.staging / "fetched.toml"
@@ -147,6 +166,65 @@ def cmd_select(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_overrides(path: Path) -> dict[str, object]:
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        msg = f"覆写文件格式错误：{path} 必须是对象"
+        raise TypeError(msg)
+    return data
+
+
+def cmd_override(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    snapshot = load_snapshot(paths.frozen_toml)
+    work = next((item for item in snapshot.works if item.no == args.no), None)
+    if work is None:
+        LOGGER.error("快照里没有 No.%s", args.no)
+        return 2
+    if not work.is_revealed:
+        LOGGER.error("No.%s 尚未揭示，不能写覆写", args.no)
+        return 2
+    overrides = _load_overrides(paths.selection_overrides)
+    if args.show:
+        current = overrides.get(str(args.no), {})
+        LOGGER.info("No.%s 当前覆写：%s", args.no, json.dumps(current, ensure_ascii=False))
+        selection = select_work(work, list_folder=list_gdrive_folder)
+        for candidate in parse_candidates(work):
+            LOGGER.info("  候选：%s | %s | %s", candidate.label, candidate.url, candidate.kind)
+        LOGGER.info("  自动选择：%s", "; ".join(candidate.url for candidate in selection.picks) or "（无）")
+        return 0
+    if args.clear:
+        overrides.pop(str(args.no), None)
+        write_json_atomic(paths.selection_overrides, overrides)
+        LOGGER.info("No.%s 的覆写已清除", args.no)
+        return 0
+    reason = args.reason.strip()
+    if not reason:
+        LOGGER.error("覆写必须写 --reason")
+        return 2
+    if args.skip:
+        entry: dict[str, object] = {"skip": True, "reason": reason}
+    elif args.picks:
+        selection = select_work(work, list_folder=list_gdrive_folder)
+        valid = {candidate.url for candidate in parse_candidates(work)}
+        valid.update(candidate.url for candidate in selection.picks + selection.fallbacks)
+        unknown = [url for url in args.picks if url not in valid]
+        if unknown:
+            sample = ", ".join(sorted(valid)[:20])
+            LOGGER.error("覆写 URL 不在当前候选中：%s；候选：%s", unknown, sample or "（无）")
+            return 2
+        entry = {"picks": list(args.picks), "reason": reason}
+    else:
+        LOGGER.error("必须指定 --picks、--skip、--clear 或 --show")
+        return 2
+    overrides[str(args.no)] = entry
+    write_json_atomic(paths.selection_overrides, overrides)
+    LOGGER.info("No.%s 覆写已写入：%s", args.no, json.dumps(entry, ensure_ascii=False))
+    return 0
+
+
 def _state_from_results(snapshot: Snapshot, results: dict[int, WorkDownload]) -> dict[str, object]:
     works: dict[str, object] = {}
     for no, record in results.items():
@@ -159,6 +237,7 @@ def _state_from_results(snapshot: Snapshot, results: dict[int, WorkDownload]) ->
             ],
             "browser": record.browser_urls,
             "errors": record.errors,
+            "error_kinds": record.error_kinds,
         }
     return {"date": snapshot.date, "works": works}
 
@@ -202,6 +281,50 @@ def cmd_download(args: argparse.Namespace) -> int:
         LOGGER.error("下载失败 %s 个：%s", len(failed), ", ".join(f"No.{no}" for no in failed))
         return 1
     return 0
+
+
+def cmd_retry_failed(args: argparse.Namespace) -> int:
+    paths = _paths_from_args(args)
+    failed = failed_works_by_kind(load_state(paths))
+    if args.all:
+        selected = failed
+    else:
+        wanted = (
+            {kind.strip() for kind in args.kinds.split(",") if kind.strip()}
+            if args.kinds
+            else set(RETRYABLE_ERROR_KINDS)
+        )
+        unknown = sorted(wanted - ERROR_KINDS)
+        if unknown:
+            LOGGER.error("未知错误类型：%s；可用：%s", unknown, ", ".join(sorted(ERROR_KINDS)))
+            return 2
+        selected = {no: kinds for no, kinds in failed.items() if wanted.intersection(kinds)}
+    if not selected:
+        LOGGER.info("没有符合条件下载失败的作品")
+        return 0
+    LOGGER.info(
+        "重跑下载失败作品 %s 个：%s",
+        len(selected),
+        ", ".join(f"No.{no}（{'/'.join(kinds)}）" for no, kinds in sorted(selected.items())),
+    )
+    if args.dry_run:
+        return 0
+    only = ",".join(str(no) for no in sorted(selected))
+    return cmd_download(
+        argparse.Namespace(
+            config=args.config,
+            event=args.event,
+            snapshot_id=args.snapshot_id,
+            verbose=args.verbose,
+            command="retry-failed",
+            func=None,
+            only=only,
+            workers=args.workers,
+            gdrive=args.gdrive,
+            per_host=args.per_host,
+            force=args.force,
+        )
+    )
 
 
 def _prior_works(paths: Paths) -> dict[str, object]:
@@ -501,7 +624,70 @@ def cmd_status(args: argparse.Namespace) -> int:
     failed = [
         int(no) for no, value in processed_works.items() if isinstance(value, dict) and value.get("status") == "failed"
     ]
-    browser = [int(no) for no, value in works_state.items() if isinstance(value, dict) and value.get("browser")]
+    active_nos = {work.no for work in active}
+    browser = sorted(work.no for work in active if _work_info(works_state, work.no).get("browser"))
+    failed_download = sorted(work.no for work in active if _work_info(works_state, work.no).get("status") == "failed")
+    failed_process = sorted(no for no in failed if no in active_nos)
+    delivered = packed_nos(paths)
+    round_state = load_round(paths)
+    revisions = set(round_state.revisions) if round_state is not None else set()
+    missing_dirs = sorted(no for no in active_nos if no not in delivered and not _has_named_work_dir(paths, no))
+    blockers = {
+        "download_failed": failed_download,
+        "process_failed": failed_process,
+        "missing_dirs": missing_dirs,
+    }
+    payload: dict[str, object] = {
+        "schema_version": 1,
+        "event": paths.event,
+        "snapshot": {
+            "date": snapshot.date,
+            "max_no": snapshot.max_no,
+            "revealed": len(snapshot.revealed),
+        },
+        "counts": {
+            "works": len(active),
+            "downloaded": len(downloaded),
+            "pending_download": len(pending_download),
+            "processed": len(processed_ok),
+            "failed_download": len(failed_download),
+            "failed_process": len(failed_process),
+            "browser": len(browser),
+            "delivered": len(delivered & active_nos),
+        },
+        "gates": {
+            "packable": not any(blockers.values()),
+            "blockers": blockers,
+        },
+        "round": (
+            {
+                "phase": round_state.phase,
+                "frozen_date": round_state.frozen_date,
+                "snapshot_sha256": round_state.snapshot_sha256,
+                "revisions": round_state.revisions,
+                "done_revisions": round_state.done_revisions,
+            }
+            if round_state is not None
+            else None
+        ),
+        "works": {
+            str(work.no): {
+                "download": str(_work_info(works_state, work.no).get("status", "pending")),
+                "browser": _work_info(works_state, work.no).get("browser", []),
+                "process": _work_status(processed_works, work.no) or "pending",
+                "delivered": work.no in delivered,
+                "revision": work.no in revisions,
+                "pending_download": work.no in pending_download,
+                "errors": _work_info(works_state, work.no).get("errors", []),
+                "error_kinds": _work_info(works_state, work.no).get("error_kinds", []),
+                "process_errors": _work_info(processed_works, work.no).get("errors", []),
+            }
+            for work in active
+        },
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
     LOGGER.info(
         "作品 %s：已下载/已处理 %s，待下载 %s，已处理 %s，处理失败 %s，待浏览器 %s",
         len(active),
@@ -685,6 +871,16 @@ def build_parser() -> argparse.ArgumentParser:
     select = sub.add_parser("select", help="生成取件决策表与歧义清单")
     select.set_defaults(func=cmd_select)
 
+    override = sub.add_parser("override", help="写入或查看人工取件覆写")
+    override.add_argument("no", type=int, help="作品编号")
+    override_group = override.add_mutually_exclusive_group(required=True)
+    override_group.add_argument("--picks", nargs="+", help="指定取件 URL，必须是当前候选")
+    override_group.add_argument("--skip", action="store_true", help="整条排除该作品")
+    override_group.add_argument("--clear", action="store_true", help="清除该作品的覆写")
+    override_group.add_argument("--show", action="store_true", help="查看当前覆写与候选")
+    override.add_argument("--reason", default="", help="覆写原因，picks 与 skip 必填")
+    override.set_defaults(func=cmd_override)
+
     download = sub.add_parser("download", help="按取件决策下载原始包")
     download.add_argument("--only", help="只处理指定作品编号，逗号分隔")
     download.add_argument("--workers", type=int, default=4, help="总并发数")
@@ -692,6 +888,22 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument("--per-host", type=int, default=2, help="其他来源单站并发数")
     download.add_argument("--force", action="store_true", help="忽略已存在的原始包")
     download.set_defaults(func=cmd_download)
+
+    retry = sub.add_parser("retry-failed", help="按错误类型重跑下载失败的作品")
+    retry.add_argument(
+        "--kinds",
+        help=(
+            "逗号分隔的错误类型，缺省 network,truncated；"
+            "可用 quota/rate_limit/auth/html/truncated/network/not_found/disk/unknown"
+        ),
+    )
+    retry.add_argument("--all", action="store_true", help="重跑全部下载失败作品，不按类型过滤")
+    retry.add_argument("--dry-run", action="store_true", help="只列出将重跑的作品")
+    retry.add_argument("--force", action="store_true", help="忽略已存在的原始包")
+    retry.add_argument("--workers", type=int, default=4, help="总并发数")
+    retry.add_argument("--gdrive", type=int, default=3, help="GDrive 并发数")
+    retry.add_argument("--per-host", type=int, default=2, help="其他来源单站并发数")
+    retry.set_defaults(func=cmd_retry_failed)
 
     process = sub.add_parser("process", help="解压、命名并 HQ 化原始包")
     process.add_argument("--only", help="只处理指定作品编号，逗号分隔")
@@ -703,6 +915,7 @@ def build_parser() -> argparse.ArgumentParser:
     process.set_defaults(func=cmd_process)
 
     status = sub.add_parser("status", help="查看当前进度")
+    status.add_argument("--json", action="store_true", help="输出完整 JSON 状态")
     status.set_defaults(func=cmd_status)
 
     pack = sub.add_parser("pack", help="按 4GiB 切分并生成归档与清单")

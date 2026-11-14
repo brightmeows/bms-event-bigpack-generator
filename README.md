@@ -22,11 +22,15 @@ uv run bofgen snapshot --source ~/Codes/manbow-event-data/events/152.toml \
 
 # 2. 生成取件决策表与歧义清单
 uv run bofgen select
-# 人工确认歧义项后，写入暂存目录的 selection-overrides.json
-# （picks 指定取件；skip=true 整条排除，如测试作）
+# 人工确认歧义项后用 override 写入覆写（URL 必须是当前候选，picks 与 skip 都要 reason）
+uv run bofgen override <编号> --picks <url> --reason "取哪个包"
+uv run bofgen override <编号> --skip --reason "测试作"
+uv run bofgen override <编号> --show
 
 # 3. 下载（GDrive/Dropbox/MediaFire/直连自动；受限来源进手动队列）
 uv run bofgen download            # 可加 --only 1,2,3 / --force
+uv run bofgen retry-failed --dry-run        # 只重跑 network/truncated 类失败
+uv run bofgen retry-failed --kinds quota,html
 uv run bofgen browser --save-state  # 用 agent-browser 处理 OneDrive 等
 
 # 4. 解压、命名与 HQ 化（成功后删除原始包）
@@ -66,6 +70,7 @@ uv run bofgen migrate BOF22-20261113-3-UPDATE-001-475.7z
 
 # 进度
 uv run bofgen status
+uv run bofgen status --json        # 完整状态与门禁阻断项
 ```
 
 `sabun` 的差分包归档根挂作品目录：差分 BMS 与主 BMS 同目录，文件名与差分包内相对位置保持不变，

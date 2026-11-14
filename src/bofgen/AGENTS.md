@@ -8,8 +8,9 @@
 | `paths` | 路径解析（暂存、作品目录、输出目录），按环境变量 > 配置文件 > 默认布局取值 |
 | `snapshot` | 快照加载、FINAL STRIKER 占位识别、冻结与元信息（覆盖前按日期备份历史基准） |
 | `select` | 候选评分、镜像判定、歧义标记与人工覆写（含 skip 排除），歧义清单标注已交付作品 |
+| `override` | 参数式写入或查看 `selection-overrides.json`，URL 对当前候选校验 |
 | `listing` | GDrive 文件夹列举（gdown） |
-| `download` | 各来源下载、状态与报告重建 |
+| `download` | 各来源下载、结构化错误分类、失败集合重试、状态与报告重建 |
 | `browser` | agent-browser 兜底下载（打开页面、点击下载控件、轮询落盘） |
 | `process` | 解压、按 BMS 命名、递归 HQ 化、同盘暂存换名、原始包清理 |
 | `verify` | 逐作品校验与 WAV 编码识别 |
@@ -29,6 +30,8 @@
 - `pack`/`delta` 启动时补齐本地归档缺失的 `SHA256SUMS`、`manifest.csv` 与 `archive-manifest.json` 记录；`manifest` 缺行按归档顶层目录重建最小记录。
 - `pack --type 4` 在 `sabun-pack` 副本上剪枝后出包，`sabun-build` 原树保留，出包失败可重跑。
 - 退出码：`0` 完成或仅剩浏览器待办，`1` 逐作品失败或门禁未通过，`3` 存在未裁定歧义；`update` 按退出码逐步停止。
+- 下载错误类型固定为 quota/rate_limit/auth/html/truncated/network/not_found/disk/browser/unknown，`retry-failed` 默认只重跑 network 与 truncated，旧状态无类型记 unknown。
+- `status --json` 输出 `schema_version`、snapshot、counts、works、gates 与 round；门禁阻断项来自下载失败、处理失败与未交付作品的目录缺失。
 - 轮次状态 `update-round.json` 以冻结快照的 sha256 与日期为身份：同轮重跑保留 `done_revisions`，重新冻结即重置；进程处理完成后按 `process.json` 回填完成集合。
 - `delta` 出包前要求“已揭示、未 skip、不在基准”的作品都有合法目录，缺失即拒绝出包；全量 `download` 的歧义门禁忽略已有合法目录的作品，`--only` 仍逐个检查。
 - 归档文件级清单（`archive-manifest.json`）是差量对账基准：`pack` 成功后自动追加本次归档清单，`delta` 优先读清单、有本体而无清单时现算回填；清单不参与冻结口径（可随时从归档重建），但接续时建议随迁。

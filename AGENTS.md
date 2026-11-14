@@ -15,7 +15,9 @@
 | --- | --- |
 | `snapshot` | 冻结 manbow 数据快照到暂存目录（区分已揭示作品与 FINAL STRIKER 占位） |
 | `select` | 生成取件决策表与歧义清单；人工覆写写 `selection-overrides.json` |
+| `override` | 参数式写入或查看人工覆写（picks/skip 必须写 reason，URL 必须是当前候选） |
 | `download` | 自动下载 GDrive/Dropbox/MediaFire/自建直连，失败重试与备用链接 |
+| `retry-failed` | 按结构化错误类型重跑下载失败的作品，默认 network/truncated |
 | `browser` | 用 agent-browser 兜底 OneDrive/MEGA 等需要浏览器会话的来源 |
 | `process` | 解压、按 BMS 命名、递归 HQ 化；成功后删除原始包，失败保留 |
 | `pack` | 按 4GiB 切分、生成 7z、`manifest.csv` 与 `SHA256SUMS` |
@@ -23,7 +25,7 @@
 | `sabun` | 抓取 Stella BOF22 差分，下载匹配后产出 type 4 APPEND-SABUN 包 |
 | `update` | 一轮更新一次到位：数据源同步、冻结、裁定、修订检出、下载、重解、type 1/2/3、type 4；失败即停并给指引，重跑续传 |
 | `migrate` | 把已上传网盘的归档标记 `migrated`（哈希以 `SHA256SUMS` 为权威，本地存在时先核对） |
-| `status` | 汇总已下载、已处理、待下载、待浏览器与失败数 |
+| `status` | 汇总已下载、已处理、待下载、待浏览器与失败数；`--json` 输出完整状态与门禁阻断项 |
 
 ## 新设备上手
 

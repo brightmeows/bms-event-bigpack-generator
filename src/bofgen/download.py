@@ -11,6 +11,7 @@ agent-browser 或人工处理。
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import re
@@ -45,6 +46,23 @@ AUTO_KINDS = {"gdrive_file", "dropbox_file", "dropbox_folder", "mediafire", "dir
 DEFAULT_SEVEN_ZIP = "7z"
 ARCHIVE_LIST_TIMEOUT = 120
 INVALID_RAW_DIRNAME = "invalid-raw"
+HTTP_NOT_FOUND = 404
+HTTP_TOO_MANY_REQUESTS = 429
+HTTP_SERVER_ERROR = 500
+HTTP_AUTH_STATUSES = {401, 403}
+RETRYABLE_ERROR_KINDS = {"network", "truncated"}
+ERROR_KINDS = {
+    "quota",
+    "rate_limit",
+    "auth",
+    "html",
+    "truncated",
+    "network",
+    "not_found",
+    "disk",
+    "browser",
+    "unknown",
+}
 
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"),
@@ -80,6 +98,7 @@ class DownloadOutcome:
     size: int = 0
     error: str = ""
     substituted_for: str = ""
+    kind: str = ""
 
     @property
     def ok(self) -> bool:
@@ -92,6 +111,7 @@ class WorkDownload:
     outcomes: list[DownloadOutcome] = field(default_factory=list)
     browser_urls: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    error_kinds: list[str] = field(default_factory=list)
 
     @property
     def files(self) -> list[Path]:
@@ -111,6 +131,44 @@ def slugify(text: str, fallback: str = "pack") -> str:
     cleaned = re.sub(r"\s+", " ", cleaned)
     cleaned = cleaned.strip(" ._-")
     return cleaned[:60] or fallback
+
+
+def error_kind(exc: BaseException) -> str:
+    """把下载异常归入稳定的错误类型，供 retry-failed 选择重试集合。"""
+    text = f"{type(exc).__name__}: {exc}".lower()
+    if isinstance(exc, requests.exceptions.HTTPError):
+        response = getattr(exc, "response", None)
+        status = response.status_code if response is not None else 0
+        if status == HTTP_NOT_FOUND:
+            return "not_found"
+        if status == HTTP_TOO_MANY_REQUESTS:
+            return "rate_limit"
+        if status in HTTP_AUTH_STATUSES:
+            return "auth"
+        if status >= HTTP_SERVER_ERROR:
+            return "network"
+    if isinstance(
+        exc,
+        (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError),
+    ):
+        return "network"
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ENOSPC:
+        return "disk"
+    if "html" in text:
+        return "html"
+    if "quota" in text or "配额" in text or "transfer quota" in text or "too many downloads" in text:
+        return "quota"
+    if "429" in text or "rate limit" in text or "too many requests" in text:
+        return "rate_limit"
+    if "401" in text or "403" in text or "unauthorized" in text or "forbidden" in text or "认证" in text:
+        return "auth"
+    if "404" in text or "not found" in text:
+        return "not_found"
+    if "缺少结束记录" in text or "列表校验失败" in text or "下载不完整" in text or "truncated" in text:
+        return "truncated"
+    if "timeout" in text or "timed out" in text or "connection" in text or "ssl" in text or "eof" in text:
+        return "network"
+    return "unknown"
 
 
 def _slug_from_url(url: str) -> str:
@@ -279,10 +337,12 @@ def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: in
     outcome = DownloadOutcome(url=candidate.url)
     if candidate.kind not in AUTO_KINDS:
         outcome.error = f"需要浏览器或人工处理（{candidate.kind}）"
+        outcome.kind = "browser"
         return outcome
     tmp_path = paths.cache_dir / "dl" / f"{work.no}-{index}.part"
     tmp_path.parent.mkdir(parents=True, exist_ok=True)
     last_error = ""
+    last_kind = "unknown"
     retryable = (
         requests.exceptions.ChunkedEncodingError,
         requests.exceptions.ConnectionError,
@@ -305,6 +365,7 @@ def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: in
             outcome.size = outcome.path.stat().st_size
         except Exception as exc:  # noqa: BLE001 - 统一重试后记录
             last_error = f"{type(exc).__name__}: {exc}"
+            last_kind = error_kind(exc)
             LOGGER.warning("No.%s 下载失败（第 %s 次）：%s（%s）", work.no, attempt, candidate.url, last_error)
             if tmp_path.exists() and not isinstance(exc, retryable):
                 tmp_path.unlink()
@@ -312,6 +373,7 @@ def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: in
             LOGGER.info("No.%s 下载完成：%s（%.1f MB）", work.no, outcome.path.name, outcome.size / 1048576)
             return outcome
     outcome.error = last_error
+    outcome.kind = last_kind
     return outcome
 
 
@@ -350,6 +412,24 @@ def load_state(paths: Paths) -> dict[str, object]:
     if paths.downloads_json.is_file():
         return dict(json.loads(paths.downloads_json.read_text(encoding="utf-8")))
     return {}
+
+
+def failed_works_by_kind(state: dict[str, object]) -> dict[int, list[str]]:
+    """下载状态里的失败作品与错误类型；旧状态无类型时记 unknown。"""
+    works_raw = state.get("works", {})
+    works = works_raw if isinstance(works_raw, dict) else {}
+    result: dict[int, list[str]] = {}
+    for no_text, info in works.items():
+        if not isinstance(info, dict) or info.get("status") != "failed":
+            continue
+        try:
+            no = int(no_text)
+        except (TypeError, ValueError):
+            continue
+        raw_kinds = info.get("error_kinds", [])
+        kinds = [str(kind) for kind in raw_kinds] if isinstance(raw_kinds, list) else []
+        result[no] = kinds or ["unknown"]
+    return result
 
 
 def save_state(paths: Paths, state: dict[str, object]) -> None:
@@ -434,6 +514,7 @@ def download_selections(
             )
             if substitute is None:
                 record.errors.append(f"取件 {candidate.label or candidate.url} 失败：{outcome.error}")
+                record.error_kinds.append(outcome.kind or "unknown")
                 continue
             with semaphore_for(substitute):
                 fallback_outcome = download_candidate(paths, work, substitute, 100 + index)
@@ -447,6 +528,7 @@ def download_selections(
                     f"取件 {candidate.label or candidate.url} 及其备用 {substitute.url} 均失败："
                     f"{fallback_outcome.error}"
                 )
+                record.error_kinds.append(fallback_outcome.kind or "unknown")
         for candidate in picks:
             if candidate.kind in BROWSER_KINDS and candidate.url not in record.browser_urls:
                 record.browser_urls.append(candidate.url)
@@ -462,6 +544,7 @@ def download_selections(
                 record = future.result()
             except Exception as exc:  # noqa: BLE001 - 保证逐作品隔离
                 record = WorkDownload(no=work.no, errors=[f"{type(exc).__name__}: {exc}"])
+                record.error_kinds.append(error_kind(exc))
             with lock:
                 results[work.no] = record
                 if on_progress is not None:

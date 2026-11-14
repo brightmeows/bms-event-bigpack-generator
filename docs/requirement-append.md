@@ -484,3 +484,23 @@ raw 在跳过前复检，坏包移到暂存目录 `cache/invalid-raw/` 后重新
 
 验证：`ruff`、`ty`、`pytest` 全绿；新增进程暂存换名、旧目录恢复、补充件合并、
 截断 7z 与交付状态补齐用例。真实数据管道仍未跑。
+
+## 十八、鲁棒性改造批 3：人工环节命令化（2026-11-14）
+
+新增 `bofgen override`：参数式写入取件覆写，`--picks` 与 `--skip` 必须带
+`--reason`，URL 必须在当前候选（直接候选或评分后的 picks/fallbacks）中；`--clear`
+清除单条覆写，`--show` 查看当前覆写、候选与自动选择。写入走 `selection-overrides.json`
+原子替换，不再手编 JSON。
+
+下载错误改为结构化类型：`quota`、`rate_limit`、`auth`、`html`、`truncated`、
+`network`、`not_found`、`disk`、`browser`、`unknown`。`downloads.json` 记录
+`error_kinds`；旧状态无类型时读作 `unknown`。新增 `bofgen retry-failed`，默认只重跑
+`network` 与 `truncated`，其余用 `--kinds` 或 `--all` 显式选择；`--dry-run` 只列名单，
+`--force` 透传下载层。配额耗尽不自动等待，避免盲目撞墙。
+
+`bofgen status --json` 输出 `schema_version`、snapshot、counts、works、gates 与
+round；`gates.blockers` 列出下载失败、处理失败与未交付作品的目录缺失，`packable`
+为阻断项是否为空的汇总。人读输出保持不变。
+
+验证：`ruff`、`ty`、`pytest` 全绿；新增错误分类、失败集合、override 校验与
+status JSON 门禁用例。

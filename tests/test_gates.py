@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import requests
 
 from bofgen import cli as cli_module
 from bofgen import delta as delta_module
@@ -17,12 +18,15 @@ from bofgen import process as process_module
 from bofgen.cli import _blocking_ambiguous
 from bofgen.config import Tools
 from bofgen.delta import missing_required_dirs
-from bofgen.download import WorkDownload
+from bofgen.download import WorkDownload, failed_works_by_kind
 from bofgen.pack import register_historical_archives
 from bofgen.paths import Paths
 from bofgen.round import load_round, mark_done, set_phase, sync_round
 from bofgen.select import Selection, SelectionTable
 from bofgen.snapshot import Snapshot, Work
+
+EXIT_OK = 0
+EXIT_INVALID = 2
 
 
 def _paths(tmp_path: Path) -> Paths:
@@ -339,3 +343,86 @@ def test_sabun_pack_prunes_a_copy_and_keeps_build_tree(tmp_path: Path, monkeypat
     assert summary["archives"]
     assert (built / "diff.bms").is_file()
     assert not (paths.staging / pack_module.SABUN_PACK_DIRNAME).exists()
+
+
+def test_error_kind_classifies_download_failures() -> None:
+    assert download_module.error_kind(requests.exceptions.Timeout()) == "network"
+    response = requests.Response()
+    response.status_code = 429
+    assert download_module.error_kind(requests.HTTPError(response=response)) == "rate_limit"
+    assert download_module.error_kind(RuntimeError("产出文件是 HTML 页面（下载被拦截或配额受限）")) == "html"
+    assert download_module.error_kind(RuntimeError("产出 zip 缺少结束记录（下载流截断）")) == "truncated"
+    assert download_module.error_kind(RuntimeError("配额受限")) == "quota"
+
+
+def test_failed_works_by_kind_keeps_legacy_unknown() -> None:
+    state: dict[str, object] = {
+        "works": {
+            "1": {"status": "failed", "error_kinds": ["network"]},
+            "2": {"status": "done"},
+            "3": {"status": "failed"},
+        }
+    }
+    assert failed_works_by_kind(state) == {1: ["network"], 3: ["unknown"]}
+
+
+def test_override_command_validates_and_clears(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = _paths(tmp_path)
+    paths.staging.mkdir(parents=True)
+    snapshot = Snapshot(date="20261114", source_path=tmp_path / "snapshot.toml", works=[_work(1)])
+    monkeypatch.setattr(cli_module, "_paths_from_args", lambda _args: paths)
+    monkeypatch.setattr(cli_module, "load_snapshot", lambda _path: snapshot)
+    base = {
+        "config": None,
+        "event": "BOF22",
+        "snapshot_id": "152",
+        "verbose": False,
+        "no": 1,
+        "skip": False,
+        "clear": False,
+        "show": False,
+        "reason": "manual pick",
+    }
+    valid = argparse.Namespace(**base, picks=["https://example.com/file.zip"])
+    assert cli_module.cmd_override(valid) == EXIT_OK
+    overrides = json.loads(paths.selection_overrides.read_text(encoding="utf-8"))
+    assert overrides["1"]["picks"] == ["https://example.com/file.zip"]
+
+    invalid = argparse.Namespace(**base, picks=["https://example.com/unknown.zip"])
+    assert cli_module.cmd_override(invalid) == EXIT_INVALID
+
+    no_reason = argparse.Namespace(**{**base, "skip": True, "reason": ""})
+    assert cli_module.cmd_override(no_reason) == EXIT_INVALID
+
+    cleared = argparse.Namespace(**{**base, "clear": True})
+    assert cli_module.cmd_override(cleared) == EXIT_OK
+    assert json.loads(paths.selection_overrides.read_text(encoding="utf-8")) == {}
+
+
+def test_status_json_reports_gate_blockers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _paths(tmp_path)
+    paths.staging.mkdir(parents=True)
+    paths.event_dir.mkdir(parents=True)
+    snapshot = Snapshot(date="20261114", source_path=tmp_path / "snapshot.toml", works=[_work(1)])
+    monkeypatch.setattr(cli_module, "_paths_from_args", lambda _args: paths)
+    monkeypatch.setattr(cli_module, "load_snapshot", lambda _path: snapshot)
+    monkeypatch.setattr(cli_module, "load_state", lambda _paths: {})
+    monkeypatch.setattr(cli_module, "load_process_state", lambda _paths: {})
+    monkeypatch.setattr(cli_module, "packed_nos", lambda _paths: set())
+    monkeypatch.setattr(cli_module, "load_round", lambda _paths: None)
+    args = argparse.Namespace(
+        json=True,
+        config=None,
+        event="BOF22",
+        snapshot_id="152",
+        verbose=False,
+    )
+
+    assert cli_module.cmd_status(args) == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["schema_version"] == 1
+    assert payload["counts"]["works"] == 1
+    assert payload["gates"]["packable"] is False
+    assert payload["gates"]["blockers"]["missing_dirs"] == [1]
