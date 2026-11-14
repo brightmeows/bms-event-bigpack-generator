@@ -83,7 +83,8 @@ ignore = [
 # pack_sabun 接线增量剪枝后语句数越线，拆分会破坏计划校验到出包的顺序。
 "src/bofgen/pack.py" = ["PLR0912", "PLR0913", "PLR0915", "PLR0917"]
 # process_all 的处理选项参数逐步累积（重转/重解），拆对象风险大于收益。
-"src/bofgen/process.py" = ["PLR0913", "PLR0917"]
+# process_work 的待处理/跳过/失败/重解分支平铺返回，拆函数会把单作品状态机打散。
+"src/bofgen/process.py" = ["PLR0911", "PLR0912", "PLR0913", "PLR0917"]
 "src/bofgen/select.py" = ["PLR0912", "PLR0915"]
 # fixtures 是真快照 addr 数据原样入档，URL 与日文标签超长属数据特性，不折行。
 "tests/fixtures_20261113.py" = ["E501"]

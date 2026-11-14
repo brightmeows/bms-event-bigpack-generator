@@ -33,10 +33,20 @@ from .process import (
     save_process_state,
     write_failed_report,
 )
+from .round import (
+    PHASE_DOWNLOADED,
+    PHASE_FROZEN,
+    PHASE_PACKED,
+    PHASE_PLANNED,
+    PHASE_PROCESSED,
+    mark_done,
+    set_phase,
+    sync_round,
+)
 from .sabun import build_tree, download_entries, fetch_entries, match_entries, save_plan
-from .select import SelectionTable, apply_overrides, build_table, write_ambiguous_md, write_csv
+from .select import Selection, SelectionTable, apply_overrides, build_table, write_ambiguous_md, write_csv
 from .snapshot import Snapshot, freeze, load_snapshot
-from .update import latest_baseline_snapshot, packed_nos, plan_updates, write_baseline
+from .update import BASELINE_FILENAME, PLAN_FILENAME, latest_baseline_snapshot, packed_nos, plan_updates, write_baseline
 from .verify import find_raw_files, find_work_dir
 
 LOGGER = logging.getLogger("bofgen")
@@ -55,6 +65,37 @@ def _setup_logging(verbose: bool) -> None:
 
 def _paths_from_args(args: argparse.Namespace) -> Paths:
     return resolve_paths(event=args.event, snapshot_id=args.snapshot_id, config_path=args.config)
+
+
+def _has_named_dir(event_dir: Path, no: int) -> bool:
+    """作品目录存在且已按 <no>. <title> [<artist>] 命名。"""
+    dir_path = find_work_dir(event_dir, no)
+    return dir_path is not None and not dir_path.name.strip().isdigit()
+
+
+def _has_named_work_dir(paths: Paths, no: int) -> bool:
+    return _has_named_dir(paths.event_dir, no)
+
+
+def _blocking_ambiguous(table: SelectionTable, only: set[int] | None, event_dir: Path) -> list[Selection]:
+    """--only 只查指定作品；全量下载忽略已有合法目录的作品。"""
+    return [
+        item
+        for item in table.ambiguous
+        if (only is not None and item.work.no in only) or (only is None and not _has_named_dir(event_dir, item.work.no))
+    ]
+
+
+def _freeze_identity(paths: Paths) -> tuple[str, str]:
+    if not paths.freeze_json.is_file():
+        return "", ""
+    data = json.loads(paths.freeze_json.read_text(encoding="utf-8"))
+    return str(data.get("sha256", "")), str(data.get("date", ""))
+
+
+def _work_status(works: dict[str, object], no: int) -> str:
+    info = works.get(str(no))
+    return str(info.get("status", "")) if isinstance(info, dict) else ""
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
@@ -126,8 +167,9 @@ def cmd_download(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot, table = _load_table(paths)
     only = {int(token) for token in args.only.split(",")} if args.only else None
-    # 歧义门禁只看本轮任务集合：--only 下载指定作品时，无关作品的遗留歧义不拦路
-    ambiguous = [item for item in table.ambiguous if only is None or item.work.no in only]
+    # 歧义门禁只看本轮任务集合：--only 指定作品时只查这些作品；
+    # 全量下载时已有合法目录的作品不需要再下载，遗留歧义不拦路。
+    ambiguous = _blocking_ambiguous(table, only, paths.event_dir)
     if ambiguous:
         LOGGER.error("存在未裁定的歧义项，请先处理：%s", ", ".join(f"No.{item.work.no}" for item in ambiguous))
         return 3
@@ -155,6 +197,10 @@ def cmd_download(args: argparse.Namespace) -> int:
     write_reports_from_state(paths, snapshot)
     LOGGER.info(summarize(results))
     LOGGER.info("失败清单：%s；手动清单：%s", paths.failed_md, paths.staging / "manual.md")
+    failed = sorted(no for no, record in results.items() if record.status == "failed")
+    if failed:
+        LOGGER.error("下载失败 %s 个：%s", len(failed), ", ".join(f"No.{no}" for no in failed))
+        return 1
     return 0
 
 
@@ -190,6 +236,7 @@ def cmd_process(args: argparse.Namespace) -> int:
     if failing:
         LOGGER.warning("失败作品：%s", ", ".join(f"No.{no}" for no in failing))
         LOGGER.warning("失败清单：%s", paths.staging / "processing-failed.md")
+        return 1
     return 0
 
 
@@ -213,13 +260,16 @@ def cmd_update(args: argparse.Namespace) -> int:
     """一轮更新一次到位：同步→冻结→裁定→修订检出→下载→重解→type 3→type 4。
 
     任一步失败即停并给出人工指引；各子命令幂等，修复后重跑本命令即续传。
-    已处理完的修订作品不再强制重下重解（按作品目录是否存在判定待办）。
+    已处理完的修订作品由 update-round.json 记录，重跑不重复重下重解。
     """
     paths = _paths_from_args(args)
     # 基准必须在冻结前取：同日二次冻结会让"最新历史快照"变成今天这份，自己跟自己比对
     baseline_path = latest_baseline_snapshot(paths)
     if baseline_path is None:
         LOGGER.warning("暂存目录没有历史冻结快照，跳过修订检出（首次运行）")
+        # 首次运行不能读到上一轮残留的修订计划
+        for name in (PLAN_FILENAME, BASELINE_FILENAME):
+            (paths.staging / name).unlink(missing_ok=True)
 
     def ns(**overrides: object) -> argparse.Namespace:
         values: dict[str, object] = {
@@ -286,19 +336,17 @@ def cmd_update(args: argparse.Namespace) -> int:
         if not run(step, guidance, handler):
             return 1
 
-    plan_path = paths.staging / "update-plan.json"
+    plan_path = paths.staging / PLAN_FILENAME
     revisions: list[int] = []
     if plan_path.is_file():
         payload = json.loads(plan_path.read_text(encoding="utf-8"))
         revisions = [int(no) for no in payload.get("nos", [])]
-    frozen_path = Path(paths.frozen_toml)
-    frozen_mtime = frozen_path.stat().st_mtime if frozen_path.is_file() else 0.0
-
-    def _stale(no: int) -> bool:
-        work_dir = find_work_dir(paths.event_dir, no)
-        return work_dir is None or work_dir.stat().st_mtime < frozen_mtime
-
-    pending = [no for no in revisions if _stale(no)]
+    snapshot_sha, frozen_date = _freeze_identity(paths)
+    round_state = sync_round(paths, snapshot_sha, frozen_date, revisions)
+    if round_state.phase == PHASE_FROZEN:
+        set_phase(paths, round_state, PHASE_PLANNED)
+    done = set(round_state.done_revisions)
+    pending = [no for no in revisions if no not in done or not _has_named_work_dir(paths, no)]
     LOGGER.info("修订作品 %s 个，其中待重解 %s 个", len(revisions), len(pending))
 
     pending_text = ",".join(str(no) for no in pending)
@@ -306,7 +354,10 @@ def cmd_update(args: argparse.Namespace) -> int:
     def download_revisions() -> int:
         if not pending:
             return 0
-        return cmd_download(ns(only=pending_text, force=True, workers=4, gdrive=3, per_host=2))
+        code = cmd_download(ns(only=pending_text, force=True, workers=4, gdrive=3, per_host=2))
+        if code == 0:
+            set_phase(paths, round_state, PHASE_DOWNLOADED)
+        return code
 
     if not run(
         "下载修订作品",
@@ -323,11 +374,12 @@ def cmd_update(args: argparse.Namespace) -> int:
 
     def browser_queue() -> int:
         _snapshot, table = _load_table(paths)
+        pending_set = set(pending)
         queued = [
             item.work.no
             for item in table.selections
             if any(candidate.kind in BROWSER_KINDS for candidate in item.picks)
-            and find_work_dir(paths.event_dir, item.work.no) is None
+            and (not _has_named_work_dir(paths, item.work.no) or item.work.no in pending_set)
         ]
         if not queued:
             LOGGER.info("浏览器队列无未交付作品，跳过")
@@ -344,7 +396,24 @@ def cmd_update(args: argparse.Namespace) -> int:
     def process_revisions() -> int:
         if not pending:
             return 0
-        return cmd_process(ns(only=pending_text, no_cleanup=False, reconvert=False, force_reunpack=True))
+        code = cmd_process(ns(only=pending_text, no_cleanup=False, reconvert=False, force_reunpack=True))
+        state = load_process_state(paths)
+        works_raw = state.get("works", {})
+        works = works_raw if isinstance(works_raw, dict) else {}
+        finished = [
+            no
+            for no in pending
+            if _work_status(works, no) in {"processed", "skipped"} and _has_named_work_dir(paths, no)
+        ]
+        mark_done(paths, round_state, finished)
+        if code != 0:
+            return code
+        unfinished = sorted(set(pending) - set(finished))
+        if unfinished:
+            LOGGER.error("修订重解未完成：%s", ", ".join(f"No.{no}" for no in unfinished))
+            return 1
+        set_phase(paths, round_state, PHASE_PROCESSED)
+        return 0
 
     if not run(
         "重解修订作品",
@@ -359,10 +428,16 @@ def cmd_update(args: argparse.Namespace) -> int:
     if not run("处理新作品", "看 processing-failed.md", process_new):
         return 1
 
+    def delta_step() -> int:
+        code = cmd_delta(ns(dry_run=False, fs_nos=None, max_gib=args.max_gib))
+        if code == 0:
+            set_phase(paths, round_state, PHASE_PACKED)
+        return code
+
     if not run(
         "type 1/2/3 对账出包",
         "看 pack-blocked.json；缺 historical-archives.json 登记时先确认历史归档再补登记",
-        lambda: cmd_delta(ns(dry_run=False, fs_nos=None, max_gib=args.max_gib)),
+        delta_step,
     ):
         return 1
 
@@ -490,6 +565,8 @@ def cmd_pack(args: argparse.Namespace) -> int:
         archives = summary["archives"]
         if isinstance(archives, list):
             LOGGER.info("输出归档：%s", ", ".join(str(name) for name in archives))
+    if summary.get("not_ready") or summary.get("failing") or summary.get("missing"):
+        return 1
     return 0
 
 
@@ -510,6 +587,8 @@ def cmd_delta(args: argparse.Namespace) -> int:
         archives = summary["archives"]
         if isinstance(archives, list):
             LOGGER.info("输出归档：%s", ", ".join(str(name) for name in archives))
+    if summary.get("missing") or summary.get("blocked"):
+        return 1
     return 0
 
 
@@ -573,6 +652,19 @@ def cmd_browser(args: argparse.Namespace) -> int:
         save_state(paths, _state_from_results(snapshot, results))
         write_reports_from_state(paths, snapshot)
     LOGGER.info(summarize(results))
+    failed = sorted(no for no, record in results.items() if record.status == "failed")
+    required = set(only) if only is not None else set()
+    missing = sorted(
+        item.work.no
+        for item in browser_selections
+        if not find_raw_files(paths.raw_dir, item.work.no)
+        and not find_raw_files(paths.manual_dir, item.work.no)
+        and (item.work.no in required or not _has_named_work_dir(paths, item.work.no))
+    )
+    if missing:
+        LOGGER.error("浏览器下载后仍缺原始包：%s", ", ".join(f"No.{no}" for no in missing))
+    if failed or missing:
+        return 1
     return 0
 
 

@@ -115,6 +115,17 @@ def scan_event_dir(paths: Paths) -> dict[int, dict[str, FileMeta]]:
     return result
 
 
+def missing_required_dirs(
+    snapshot: Snapshot,
+    table: SelectionTable,
+    baseline: dict[int, dict[str, set[str]]],
+    dir_files: dict[int, dict[str, FileMeta]],
+) -> list[int]:
+    """已揭示、未 skip、尚未交付，却没有作品目录的编号。"""
+    required = {work.no for work in snapshot.revealed} - set(table.skipped) - set(baseline)
+    return sorted(no for no in required if no not in dir_files)
+
+
 def extract_fs_nos(paths: Paths, snapshot_id: str) -> tuple[set[int], str]:
     """从最早一份历史冻结快照的占位行提取 FS 编号；返回 (集合, 来源文件名)。"""
     candidates = sorted(paths.staging.glob(f"snapshot-{snapshot_id}-*.toml"))
@@ -247,6 +258,7 @@ def delta(
         msg = f"目录里有快照未登记的作品，请先刷新快照并冻结：{unknown}"
         raise RuntimeError(msg)
 
+    missing = missing_required_dirs(snapshot, table, baseline, dir_files)
     new_nos = sorted(set(dir_files) - set(baseline))
     new_general = [no for no in new_nos if no not in fs_resolved]
     new_fs = [no for no in new_nos if no in fs_resolved]
@@ -286,6 +298,7 @@ def delta(
         "update_bytes": update_bytes,
         "structure_only_nos": structure_only,
         "disappeared_nos": disappeared,
+        "missing": missing,
     }
     LOGGER.info(
         "对账：基准 %s 个作品 / 目录 %s 个作品；新 GENERAL %s、新 FS %s、差量 %s 个作品（%.2f GiB）",
@@ -298,6 +311,16 @@ def delta(
     )
     if disappeared:
         LOGGER.info("基准有而目录没有（不表达删除，历史层保留）：%s", disappeared)
+
+    if missing:
+        LOGGER.error("未交付作品缺少作品目录，拒绝出包：%s", missing)
+        LOGGER.error("先补齐下载与处理，或把确认排除的作品写入 selection-overrides.json 的 skip")
+        summary["blocked"] = True
+        (paths.staging / DELTA_REPORT_FILENAME).write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        return summary
 
     if dry_run:
         summary["dry_run"] = True

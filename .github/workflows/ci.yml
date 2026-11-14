@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: 把 SSH git 依赖改写为 HTTPS
+        run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+      - name: 安装依赖
+        run: uv sync --frozen
+      - name: Ruff
+        run: uv run ruff check .
+      - name: Ty
+        run: uv run ty check
+      - name: Pytest
+        run: uv run pytest -q

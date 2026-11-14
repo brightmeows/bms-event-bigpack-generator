@@ -139,6 +139,7 @@ seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
 - `downloads.json`：下载状态
 - `failed.md`、`manual.md`：下载失败与需人工下载清单
 - `process.json`、`processing-failed.md`：处理与校验状态
+- `update-round.json`：一轮 `update` 的冻结指纹、修订集合与已完成集合（轮次生命周期，不随接续迁移）
 - `archive-manifest.json`：已交付归档的文件级清单（差量对账基准；`pack` 自动追加，`delta` 现算回填，接续时建议随迁）
 - `delta-report.json`：最近一次 `delta` 的对账报告
 - `manual/`：手动补件目录，文件名以 `<编号>` 开头
@@ -147,7 +148,8 @@ seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
 
 ## 约定
 
-- 历史归档一律保留：任何已交付归档不删除、不覆盖；每次 `pack` 前先向用户确认历史归档并写入 `historical-archives.json`，`pack` 校验清单与 manifest/SHA 引用的非 migrated 归档（migrated 表示已上传网盘并从本机删除，不要求本机存在，名字仍防撞）。
+- 历史归档一律保留：任何已交付归档不删除、不覆盖。`pack` 启动时把早于本次冻结日、已在 `SHA256SUMS` 登记的归档自动补进 `historical-archives.json`，本轮产出仍可改名重打；上传网盘后用 `bofgen migrate` 标记迁出，`pack` 对 migrated 归档不要求本机存在，名字仍防撞。
+- 子命令失败返回非零：`download`、`process` 有逐作品失败返回 1，`pack`、`delta` 门禁未通过返回 1，`download` 存在未裁定歧义返回 3；`update` 按退出码逐步停止，修复后重跑续传。
 - 归档根直挂作品目录，作品目录名为 `<编号>. <标题> [<艺术家>]`（由 BMS 文件内容生成）
 - 单包压缩前大小严格小于 4GiB（默认），单作品自身超限时独占一包
 - 包名格式 `<event>-<date>-<type_order>-<type>-<startno>-<endno>.7z`

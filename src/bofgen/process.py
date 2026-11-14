@@ -212,6 +212,12 @@ def process_work(
     result = ProcessResult(no=work.no, status="pending")
     raws = find_raw_files(paths.raw_dir, work.no) + find_raw_files(paths.manual_dir, work.no)
     existing = find_work_dir(paths.event_dir, work.no)
+    if force_reunpack and not raws:
+        # 强制重解必须有原始包；否则旧目录校验通过会被当成 skipped，修订静默漏交付
+        result.status = "failed"
+        result.dir_name = existing.name if existing is not None else ""
+        result.errors.append("请求强制重解，但没有原始包；先重新下载")
+        return result
     if force_reunpack and existing is not None and raws:
         # type 3 修订重解：现有目录整个替换成新包内容（先在 update-plan 阶段留基准清单）
         shutil.rmtree(existing, ignore_errors=True)

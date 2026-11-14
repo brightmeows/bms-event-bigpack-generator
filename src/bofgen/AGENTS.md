@@ -14,6 +14,8 @@
 | `process` | 解压、按 BMS 命名、递归 HQ 化、原始包清理 |
 | `verify` | 逐作品校验与 WAV 编码识别 |
 | `update` | type 3 UPDATE：修订检出、sha512 基准清单与差量文件计算 |
+| `round` | 一轮 `update` 的轮次状态（冻结指纹、修订集合、已完成集合、phase） |
+| `state` | 状态文件原子写（临时文件 + `Path.replace`） |
 | `delta` | 归档清单对账（当前目录减去已交付清单），一次产出 type 1/2/3 更新包 |
 | `sabun` | Stella 差分抓取、下载、BMS 标题匹配与作品目录整理（type 4） |
 | `pack` | 4GiB 切分、`--type` 四类型（1 增量/2 FS/3 UPDATE 差量/4 SABUN）、7z 创建与校验、清单与 SHA-256 追加 |
@@ -22,11 +24,14 @@
 ## 契约
 
 - 状态文件写在暂存目录，字段与语义见 `docs/requirement-append.md`；报告（`failed.md`、`manual.md`、`manifest.csv`）由状态重建。
+- 退出码：`0` 完成或仅剩浏览器待办，`1` 逐作品失败或门禁未通过，`3` 存在未裁定歧义；`update` 按退出码逐步停止。
+- 轮次状态 `update-round.json` 以冻结快照的 sha256 与日期为身份：同轮重跑保留 `done_revisions`，重新冻结即重置；进程处理完成后按 `process.json` 回填完成集合。
+- `delta` 出包前要求“已揭示、未 skip、不在基准”的作品都有合法目录，缺失即拒绝出包；全量 `download` 的歧义门禁忽略已有合法目录的作品，`--only` 仍逐个检查。
 - 归档文件级清单（`archive-manifest.json`）是差量对账基准：`pack` 成功后自动追加本次归档清单，`delta` 优先读清单、有本体而无清单时现算回填；清单不参与冻结口径（可随时从归档重建），但接续时建议随迁。
 - 冻结口径：已产出的归档与 `manifest.csv`、`SHA256SUMS` 旧行永不重写，`pack` 按追加模式只加本次包的行；
   历史归档一律保留，不删除、不覆盖；已上传网盘的归档在 `historical-archives.json`
   条目标 `migrated: true` 后可从本机删除，`pack` 对其不要求本机存在，名字仍防撞。
-  `pack` 启动时要求输出目录 `historical-archives.json`（用户确认的历史归档名与 SHA-256），校验清单与 manifest/SHA 引用的非 migrated 归档存在；
+  `pack` 启动时要求输出目录 `historical-archives.json`（历史归档名与 SHA-256），并把早于本次冻结日、已在 `SHA256SUMS` 登记的归档自动补入；校验清单与 manifest/SHA 引用的非 migrated 归档存在；
   目标归档名命中历史清单时拒绝出包。`--type 1` 自动排除已打包编号
   （与 UPDATE 检出共用 `update.packed_nos`），`--type 2` 由 `--only` 传 FS 编号集合，`--type 3` 读 `update-plan.json` 与
   `update-baseline.json` 只装变更文件，`--type 4` 读 `sabun-plan.json` 与 `sabun-build/`，中间态缺失时拒绝出包。
@@ -40,6 +45,8 @@
 
 - 依赖 `bms-resource-scripts` 的顶层模块名（`bms`、`fs`、`media`、`options`）；上游改签名或改包名需同步本包与 `uv.lock`。
 - `process` 可重复执行：已有合法目录会跳过；`--reconvert` 用于对已处理作品重跑 HQ 转换（例如补齐子目录 WAV）。状态里的目录名以磁盘实际名称为准，外部改名后重跑会自动同步。
+- `process --force-reunpack` 没有原始包时直接判失败，不再因为旧目录校验通过而返回 skipped；修订重下失败必须停在更新步骤。
 - flac 由上游转换函数内部经 PATH 查找，本仓库无法直接传参；配置了 flac 完整路径时，`process_all` 会把该文件所在目录前置进进程 PATH 再开始转换。
 - `pack` 在存在未就绪或校验失败作品时拒绝出包，并写 `pack-blocked.json`；`--reuse-archives` 只重建清单与哈希；`--repack 归档名` 只重建列出的包（其余沿用现有文件并重新核对），重建前会先删除旧归档以免留下改名前的旧条目。
 - 下载临时文件在 `cache/dl/`，产物按魔数纠正扩展名后落 `raw/`；重跑靠已有文件跳过，不依赖列表顺序。
+- `update-round.json` 只服务断点续传，不随新机接续迁移；删除它会让下一轮重新处理全部修订。

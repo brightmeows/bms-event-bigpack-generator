@@ -428,3 +428,30 @@ type 4 只装第三方差分，不混入本体修订。数据源是 STELLAVERSE 
 
 命令 `bofgen sabun` 串起抓取、下载、匹配、整理与出包；`--dry-run` 只整理不出包，
 `--refresh` 重新抓取列表，`--since` 控制全站扫描的发布日期下限。
+
+## 十六、鲁棒性改造批 1：失败门禁与轮次状态（2026-11-14）
+
+`bofgen update` 编排后暴露的静默漏交付问题，本轮按“分层门禁”收敛。子命令对逐作品
+失败返回非零：`download`、`process` 有失败返回 1，`pack`、`delta` 门禁未通过返回 1，
+`download` 的歧义门禁仍返回 3；`update` 按退出码逐步停止，修复后重跑续传。
+
+轮次状态落在暂存目录 `update-round.json`：以冻结快照的 sha256 与日期为轮次身份，
+记录修订集合、已完成集合与 phase；同轮重跑保留已完成修订，重新冻结即重置。修订待办
+不再用目录 mtime 对比冻结时刻，避免外部 touch、改名或手工运行导致误判。
+
+`delta` 出包前增加完整性门禁：已揭示、未 skip、不在差量基准、又没有合法作品目录的
+编号直接拒绝出包，并写 `delta-report.json` 的 `missing`。全量 `download` 的歧义门禁
+改为忽略已有合法目录的作品，已交付作品的遗留歧义不再拦路；`--only` 仍逐个检查指定
+作品。`process --force-reunpack` 没有原始包时直接判失败，不再因为旧目录校验通过而
+返回 skipped。
+
+历史归档不再要求每次打包前人工确认：`pack` 启动时把早于本次冻结日、已在
+`SHA256SUMS` 登记的归档自动补进 `historical-archives.json`，本轮产出仍可改名重打；
+上传网盘后仍用 `migrate` 标记 `migrated`，撞名检查不变。
+
+验证：`uv run ruff check .`、`uv run ty check`、`uv run pytest -q` 全绿；新增
+`tests/test_gates.py` 覆盖轮次状态、完整性门禁、歧义排除、强制重解缺包与历史归档
+补登。GitHub Actions 增加 CI，跑 ruff、ty、pytest。
+
+后续批次按设计树推进：批 2 物理层（原子写、重解换名、7z/rar 校验），批 3 C 组命令，
+批 4 E13 出包收敛、`_PACK.json` 与 adopt。

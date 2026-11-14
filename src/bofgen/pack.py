@@ -17,6 +17,7 @@ from .paths import Paths
 from .sabun import STELLA_BASE, load_plan, prune_delivered
 from .select import Selection, SelectionTable
 from .snapshot import Snapshot, Work
+from .state import write_json_atomic
 from .update import BASELINE_FILENAME, PLAN_FILENAME, UpdatePlan, changed_files, dir_manifest, load_baseline, packed_nos
 from .verify import WorkCheck, find_raw_files, find_work_dir, verify_work
 
@@ -344,6 +345,51 @@ def missing_archive_files(paths: Paths) -> list[str]:
     return sorted(name for name in archive_names(paths) if not (paths.packages_dir / name).is_file())
 
 
+def _sha256sums(paths: Paths) -> dict[str, str]:
+    sums = paths.packages_dir / "SHA256SUMS"
+    if not sums.is_file():
+        return {}
+    result: dict[str, str] = {}
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.strip().partition("  ")
+        if digest and name:
+            result[name.strip()] = digest
+    return result
+
+
+def _frozen_date_from_state(paths: Paths) -> str:
+    if not paths.freeze_json.is_file():
+        return ""
+    return str(json.loads(paths.freeze_json.read_text(encoding="utf-8")).get("date", ""))
+
+
+def register_historical_archives(paths: Paths) -> list[str]:
+    """把早于本次冻结日、已在 SHA256SUMS 登记的归档补进历史清单。
+
+    本轮产出仍可改名重打；只有上一批及更早的归档自动冻结。
+    """
+    path = paths.packages_dir / HISTORICAL_FILENAME
+    load_historical_archives(paths)  # 缺文件或格式错误时保持原有拒绝行为
+    data = json.loads(path.read_text(encoding="utf-8"))
+    archives = data["archives"]
+    frozen = _frozen_date_from_state(paths)
+    if not frozen:
+        return []
+    registered = {str(item.get("name", "")) for item in archives if isinstance(item, dict)}
+    added: list[str] = []
+    for name, digest in _sha256sums(paths).items():
+        match = ARCHIVE_NAME_RE.match(name)
+        if match is None or match.group("date") >= frozen or name in registered:
+            continue
+        archives.append({"name": name, "sha256": digest})
+        registered.add(name)
+        added.append(name)
+    if added:
+        data["archives"] = archives
+        write_json_atomic(path, data)
+    return added
+
+
 def type1_sequence_start(paths: Paths) -> int:
     """type 1 首包起点：接续已冻结第一组的末端；没有更早的 type 1 归档时从 001 起。
 
@@ -367,6 +413,9 @@ def assert_archives_present(paths: Paths) -> dict[str, str]:
 
     已迁出（``migrated``）的归档不要求本机存在。
     """
+    registered = register_historical_archives(paths)
+    if registered:
+        LOGGER.info("历史归档自动补登：%s 个（早于本次冻结日）", len(registered))
     historical = load_historical_archives(paths)
     migrated = load_migrated_archives(paths)
     missing = missing_archive_files(paths)
