@@ -112,7 +112,7 @@ def freeze(source_toml: Path, source_details: Path | None, paths: Paths, date: s
     """
     snapshot = load_snapshot(source_toml, date=date)
     paths.ensure()
-    _backup_previous_freeze(paths)
+    _backup_previous_freeze(paths, snapshot.date)
     paths.frozen_toml.write_bytes(source_toml.read_bytes())
     if source_details is not None and source_details.is_file():
         paths.frozen_details.write_bytes(source_details.read_bytes())
@@ -135,8 +135,12 @@ def freeze(source_toml: Path, source_details: Path | None, paths: Paths, date: s
     return snapshot
 
 
-def _backup_previous_freeze(paths: Paths) -> None:
-    """把上一轮冻结快照按其日期备份，基准快照不丢失。"""
+def _backup_previous_freeze(paths: Paths, current_date: str) -> None:
+    """把上一轮冻结快照按其日期备份，基准快照不丢失。
+
+    同日重冻不备份：当天中间态不是任何批次的交付基准，落成 ``snapshot-<id>-<date>.toml``
+    会让后续 ``update-plan`` 以它作基准，漏检尚未交付、当日已存在的修订。
+    """
     if not paths.frozen_toml.exists():
         return
     previous_date = ""
@@ -144,6 +148,8 @@ def _backup_previous_freeze(paths: Paths) -> None:
         previous = json.loads(paths.freeze_json.read_text(encoding="utf-8"))
         previous_date = str(previous.get("date", ""))
     if not previous_date:
+        return
+    if previous_date == current_date:
         return
     backup = paths.staging / f"snapshot-{paths.snapshot_id}-{previous_date}.toml"
     if not backup.exists():

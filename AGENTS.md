@@ -85,5 +85,7 @@ uv run ty check
 - FINAL STRIKER LIST 的作品表要用真浏览器渲染后提取（agent-browser），readable 抓取只回 headline，拿不到表。
 - 数据源仓库每小时自动抓取出 PR，禁 merge commit 需 squash 合并；数据未到位时可 `gh workflow run update-hourly.yml -R brightmeows/manbow-event-data` 手动触发。
 - `flac` 命令行编码器不支持 32 位浮点 WAV（format type 3），转换失败后保留原文件并记警告。
+- 基准快照按“上一轮冻结日”落盘，同日重冻不再生成当日中间态快照；若暂存目录出现同日中间态
+  `snapshot-152-<today>.toml`（旧版本遗留），删掉它，否则 `update-plan` 以它为基准会漏检当日未交付的修订。
 - HQ 转换按目录逐层执行（`process` 会递归子目录，如 `keysounds/`），调用 `bms-resource-scripts` 的函数本身只处理单层。
 - 使用前确认外部命令存在：`7z`（打包）、`flac`（HQ 化）、`agent-browser`（兜底下载）。
