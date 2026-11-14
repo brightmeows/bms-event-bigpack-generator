@@ -7,6 +7,7 @@ options.bms_folder_bigpack）。处理成功的作品会删除其原始包；失
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -24,13 +25,18 @@ from options.bms_folder_bigpack import REMOVE_MEDIA_RULE_ORAJA, remove_unneed_me
 
 from .paths import Paths
 from .snapshot import Snapshot, Work
-from .verify import WorkCheck, find_raw_files, find_work_dir, verify_work
+from .state import write_json_atomic, write_text_atomic
+from .verify import WorkCheck, find_raw_files, find_work_dir, verify_dir, verify_work
 
 LOGGER = logging.getLogger("bofgen.process")
 
 ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
 CHART_SUFFIXES = (".bms", ".bme", ".bml", ".pms", ".bmson")
 ARCHIVE_MAGIC = (b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c", b"Rar!")
+STAGING_DIRNAME = ".bofgen-staging"
+STAGING_WORK_DIRNAME = "work"
+STAGING_OLD_DIRNAME = "old"
+STAGING_ORIGINAL_FILENAME = "original.json"
 
 
 @dataclass
@@ -206,11 +212,120 @@ def _transfer_audio_recursive(work_dir: Path) -> None:
             )
 
 
+def _staging_root(paths: Paths, no: int) -> Path:
+    return paths.event_dir.parent / STAGING_DIRNAME / paths.event / str(no)
+
+
+def _remove_staging_root(root: Path) -> None:
+    shutil.rmtree(root, ignore_errors=True)
+    for parent in (root.parent, root.parent.parent):
+        if parent.is_dir() and not any(parent.iterdir()):
+            with contextlib.suppress(OSError):
+                parent.rmdir()
+
+
+def _recover_staging(paths: Paths, no: int) -> None:
+    """恢复上次换名中断留下的旧目录；未开始换名的暂存直接丢弃。"""
+    root = _staging_root(paths, no)
+    if not root.is_dir():
+        return
+    old_stage = root / STAGING_OLD_DIRNAME
+    if old_stage.is_dir():
+        current = find_work_dir(paths.event_dir, no)
+        if current is not None and not current.name.strip().isdigit():
+            LOGGER.warning("暂存恢复：No.%s 新目录已就位，清理旧副本", no)
+        else:
+            original = root / STAGING_ORIGINAL_FILENAME
+            old_name = ""
+            if original.is_file():
+                old_name = str(json.loads(original.read_text(encoding="utf-8")).get("old_name", ""))
+            target = paths.event_dir / (old_name or str(no))
+            if target.exists():
+                LOGGER.error("暂存恢复：No.%s 旧目录目标已存在，保留暂存目录 %s 待人工处理", no, root)
+                return
+            old_stage.replace(target)
+            LOGGER.warning("暂存恢复：已还原 No.%s 的旧目录 %s", no, target.name)
+    _remove_staging_root(root)
+
+
+def _recover_all_staging(paths: Paths) -> None:
+    root = paths.event_dir.parent / STAGING_DIRNAME / paths.event
+    if not root.is_dir():
+        return
+    for entry in sorted(root.iterdir()):
+        if entry.is_dir() and entry.name.isdigit():
+            try:
+                _recover_staging(paths, int(entry.name))
+            except Exception:
+                LOGGER.exception("暂存恢复失败 No.%s：%s", entry.name, entry)
+
+
+def _stage_work(paths: Paths, work: Work, raws: list[Path], existing: Path | None, force_reunpack: bool) -> Path:
+    """在同一文件系统上解包、命名、HQ 化并校验，返回可换入的暂存作品目录。"""
+    _recover_staging(paths, work.no)
+    root = _staging_root(paths, work.no)
+    work_root = root / STAGING_WORK_DIRNAME
+    target = work_root / str(work.no)
+    work_root.mkdir(parents=True)
+    if existing is not None and not force_reunpack and not existing.name.strip().isdigit():
+        # 补充件合并：先把现有目录复制进暂存，避免原地改坏
+        shutil.copytree(existing, target)
+    _unpack_raws(paths, work, raws, target=target)
+    append_name_by_bms(work_root)
+    children = [path for path in work_root.iterdir() if path.is_dir()]
+    if len(children) != 1:
+        msg = f"暂存目录应只含一个作品目录，实际 {len(children)} 个：{work_root}"
+        raise RuntimeError(msg)
+    staged = children[0]
+    _transfer_audio_recursive(staged)
+    check = verify_dir(work.no, staged)
+    if not check.ok:
+        msg = f"暂存目录校验失败：{'；'.join(check.errors)}"
+        raise RuntimeError(msg)
+    return staged
+
+
+def _swap_staged_work(paths: Paths, no: int, staged: Path, existing: Path | None) -> Path:
+    """把暂存目录换入作品库；旧目录先移到暂存，失败时还原。"""
+    root = staged.parent.parent
+    target = paths.event_dir / staged.name
+    if target.exists() and (existing is None or target != existing):
+        msg = f"目标目录已存在：{target}"
+        raise RuntimeError(msg)
+    old_stage = root / STAGING_OLD_DIRNAME
+    original = root / STAGING_ORIGINAL_FILENAME
+    if existing is not None:
+        write_json_atomic(original, {"old_name": existing.name})
+        existing.replace(old_stage)
+    try:
+        staged.replace(target)
+    except OSError:
+        if existing is not None and old_stage.is_dir() and not existing.exists():
+            old_stage.replace(existing)
+        raise
+    check = verify_dir(no, target)
+    if not check.ok:
+        target.replace(staged)
+        if existing is not None and old_stage.is_dir() and not existing.exists():
+            old_stage.replace(existing)
+        msg = f"换名后校验失败：{'；'.join(check.errors)}"
+        raise RuntimeError(msg)
+    shutil.rmtree(old_stage, ignore_errors=True)
+    _remove_staging_root(root)
+    return target
+
+
 def process_work(
     paths: Paths, work: Work, force_reconvert: bool = False, force_reunpack: bool = False
 ) -> ProcessResult:
     result = ProcessResult(no=work.no, status="pending")
     raws = find_raw_files(paths.raw_dir, work.no) + find_raw_files(paths.manual_dir, work.no)
+    try:
+        _recover_staging(paths, work.no)
+    except Exception as exc:  # noqa: BLE001 - 暂存损坏时单作品失败，不阻塞整批
+        result.status = "failed"
+        result.errors.append(f"暂存恢复失败：{type(exc).__name__}: {exc}")
+        return result
     existing = find_work_dir(paths.event_dir, work.no)
     if force_reunpack and not raws:
         # 强制重解必须有原始包；否则旧目录校验通过会被当成 skipped，修订静默漏交付
@@ -218,19 +333,11 @@ def process_work(
         result.dir_name = existing.name if existing is not None else ""
         result.errors.append("请求强制重解，但没有原始包；先重新下载")
         return result
-    if force_reunpack and existing is not None and raws:
-        # type 3 修订重解：现有目录整个替换成新包内容（先在 update-plan 阶段留基准清单）
-        shutil.rmtree(existing, ignore_errors=True)
-        existing = None
-    if existing is not None and existing.name.strip().isdigit():
-        if raws:
-            shutil.rmtree(existing, ignore_errors=True)
-            existing = None
-        else:
-            result.status = "failed"
-            result.errors.append("存在未命名的残留目录且没有原始包，需人工检查")
-            return result
-    if existing is not None and not existing.name.strip().isdigit() and not force_reconvert:
+    if existing is not None and existing.name.strip().isdigit() and not raws:
+        result.status = "failed"
+        result.errors.append("存在未命名的残留目录且没有原始包，需人工检查")
+        return result
+    if existing is not None and not existing.name.strip().isdigit() and not force_reconvert and not force_reunpack:
         check = verify_work(paths, work.no)
         if check.ok:
             result.status = "skipped"
@@ -247,18 +354,20 @@ def process_work(
         return result  # pending：尚未下载
     try:
         if raws:
-            target = existing if existing is not None and not existing.name.strip().isdigit() else None
-            _unpack_raws(paths, work, raws, target=target)
-        append_name_by_bms(paths.event_dir)
-        work_dir = _require_work_dir(paths, work.no)
-        _transfer_audio_recursive(work_dir)
+            staged = _stage_work(paths, work, raws, existing, force_reunpack)
+            target = _swap_staged_work(paths, work.no, staged, existing)
+        else:
+            append_name_by_bms(paths.event_dir)
+            target = _require_work_dir(paths, work.no)
+            _transfer_audio_recursive(target)
         result.status = "processed"
+        result.dir_name = target.name
     except Exception as exc:  # noqa: BLE001 - 逐作品隔离，失败不阻塞其余作品
         result.status = "failed"
         result.errors.append(f"{type(exc).__name__}: {exc}")
         return result
 
-    check = verify_work(paths, work.no)
+    check = verify_dir(work.no, target)
     result.dir_name = check.dir_path.name if check.dir_path else ""
     result.warnings.extend(check.warnings)
     result.errors.extend(check.errors)
@@ -299,6 +408,7 @@ def process_all(
     results: dict[int, ProcessResult] = {}
     prior = prior_state or {}
     _ensure_flac_on_path(paths)
+    _recover_all_staging(paths)
     for work in snapshot.revealed:
         previous = prior.get(str(work.no))
         dir_path = find_work_dir(paths.event_dir, work.no)
@@ -343,7 +453,7 @@ def save_process_state(paths: Paths, results: dict[int, ProcessResult]) -> None:
             "errors": result.errors,
         }
     state["works"] = works
-    paths.process_json.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_json_atomic(paths.process_json, state)
 
 
 def load_process_state(paths: Paths) -> dict[str, object]:
@@ -374,5 +484,5 @@ def write_failed_report(
         if check is not None:
             lines.extend(f"- 校验错误：{error}" for error in check.errors)
         lines.append("")
-    (paths.staging / "processing-failed.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text_atomic(paths.staging / "processing-failed.md", "\n".join(lines) + "\n")
     return failing

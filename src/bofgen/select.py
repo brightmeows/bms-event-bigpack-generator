@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import csv
 import difflib
+import io
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .snapshot import Snapshot, Work
+from .state import write_text_atomic
 
 # 来源分类（顺序即主机优先级，数字越小越优先）
 KIND_RANK: dict[str, int] = {
@@ -461,40 +463,40 @@ def apply_overrides(table: SelectionTable, overrides: dict[str, object]) -> Sele
 
 
 def write_csv(table: SelectionTable, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer)
+    writer.writerow(
+        [
+            "no",
+            "title",
+            "artist",
+            "team",
+            "size_kb",
+            "picks",
+            "files",
+            "fallbacks",
+            "ambiguous",
+            "reasons",
+            "notes",
+        ]
+    )
+    for item in table.selections:
         writer.writerow(
             [
-                "no",
-                "title",
-                "artist",
-                "team",
-                "size_kb",
-                "picks",
-                "files",
-                "fallbacks",
-                "ambiguous",
-                "reasons",
-                "notes",
+                item.work.no,
+                item.work.title,
+                item.work.artist,
+                item.work.team,
+                "" if item.work.size_kb is None else f"{item.work.size_kb:.0f}",
+                " ;; ".join(c.key() for c in item.picks),
+                "",
+                " ;; ".join(c.key() for c in item.fallbacks[:6]),
+                "1" if item.ambiguous else "0",
+                " / ".join(item.reasons),
+                " / ".join(item.notes),
             ]
         )
-        for item in table.selections:
-            writer.writerow(
-                [
-                    item.work.no,
-                    item.work.title,
-                    item.work.artist,
-                    item.work.team,
-                    "" if item.work.size_kb is None else f"{item.work.size_kb:.0f}",
-                    " ;; ".join(c.key() for c in item.picks),
-                    "",
-                    " ;; ".join(c.key() for c in item.fallbacks[:6]),
-                    "1" if item.ambiguous else "0",
-                    " / ".join(item.reasons),
-                    " / ".join(item.notes),
-                ]
-            )
+    write_text_atomic(path, buffer.getvalue())
 
 
 def write_ambiguous_md(table: SelectionTable, path: Path, packed_nos: set[int] | None = None) -> None:
@@ -516,5 +518,4 @@ def write_ambiguous_md(table: SelectionTable, path: Path, packed_nos: set[int] |
         lines.append("- 候选：")
         lines.extend(f"  - {candidate.key()}" for candidate in parse_candidates(work))
         lines.append("")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text_atomic(path, "\n".join(lines) + "\n")

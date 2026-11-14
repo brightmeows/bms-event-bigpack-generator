@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import logging
 import re
@@ -17,7 +18,7 @@ from .paths import Paths
 from .sabun import STELLA_BASE, load_plan, prune_delivered
 from .select import Selection, SelectionTable
 from .snapshot import Snapshot, Work
-from .state import write_json_atomic
+from .state import write_json_atomic, write_text_atomic
 from .update import BASELINE_FILENAME, PLAN_FILENAME, UpdatePlan, changed_files, dir_manifest, load_baseline, packed_nos
 from .verify import WorkCheck, find_raw_files, find_work_dir, verify_work
 
@@ -38,12 +39,14 @@ UPDATE_PACK_TYPE = 3
 SABUN_PACK_TYPE = 4
 
 UPDATE_BUILD_DIRNAME = "update-build"
+SABUN_PACK_DIRNAME = "sabun-pack"
 HISTORICAL_FILENAME = "historical-archives.json"
 ARCHIVE_MANIFEST_FILENAME = "archive-manifest.json"
 EMPTY_CRC = "00000000"
 ARCHIVE_NAME_RE = re.compile(
     r"^(?P<event>.+?)-(?P<date>\d{8})-(?P<order>\d)-(?P<type>[A-Z-]+)-(?P<start>\d{3})-(?P<end>\d{3})\.7z$"
 )
+WORK_DIR_RE = re.compile(r"^(?P<no>\d+)\.\s*(?P<title>.*?)\s*\[(?P<artist>.*)\]$")
 
 
 @dataclass
@@ -162,8 +165,10 @@ def archive_name(event: str, date: str, pack_type: int, start: int, end: int) ->
 
 
 def create_archive(paths: Paths, archive: Path, group: list[WorkEntry], root: Path | None = None) -> None:
-    # 7z a 对已有归档是更新语义，重建时会留下旧条目（如改名前的目录），先删除
-    archive.unlink(missing_ok=True)
+    # 先写临时归档，校验通过再换入；重建失败不会留下半截或旧条目
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    temporary = archive.with_name(f".{archive.name}.part")
+    temporary.unlink(missing_ok=True)
     command = [
         resolve_executable(paths.tools.seven_zip, DEFAULT_SEVEN_ZIP),
         "a",
@@ -172,21 +177,28 @@ def create_archive(paths: Paths, archive: Path, group: list[WorkEntry], root: Pa
         "-mmt=on",
         "-bso0",
         "-bsp0",
-        str(archive),
+        str(temporary),
         *[entry.dir_name for entry in group],
     ]
     LOGGER.info("创建归档 %s（%s 个作品）", archive.name, len(group))
-    subprocess.run(command, cwd=root if root is not None else paths.event_dir, check=True)
+    try:
+        subprocess.run(command, cwd=root if root is not None else paths.event_dir, check=True)
+        verify_archive(paths, temporary, group, archive_label=str(temporary))
+        temporary.replace(archive)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
-def verify_archive(paths: Paths, archive: Path, group: list[WorkEntry]) -> None:
+def verify_archive(paths: Paths, archive: Path, group: list[WorkEntry], archive_label: str | None = None) -> None:
     seven_zip = resolve_executable(paths.tools.seven_zip, DEFAULT_SEVEN_ZIP)
     result = subprocess.run([seven_zip, "l", "-slt", str(archive)], capture_output=True, text=True, check=True)
+    label = archive_label or str(archive)
     tops: set[str] = set()
     for line in result.stdout.splitlines():
         if line.startswith("Path = "):
             relative = line[len("Path = ") :]
-            if relative == str(archive):  # 归档自身也列在头部，跳过
+            if relative == label:  # 归档自身也列在头部，跳过
                 continue
             tops.add(relative.split("/")[0])
     expected = {entry.dir_name for entry in group}
@@ -249,7 +261,7 @@ def mark_archives_migrated(paths: Paths, names: list[str]) -> list[tuple[str, st
             continue
         local = paths.packages_dir / name
         if local.is_file():
-            actual = hashlib.sha256(local.read_bytes()).hexdigest()
+            actual = sha256_file(local)
             if actual != digest:
                 results.append((name, "拒绝：本地文件哈希与 SHA256SUMS 不一致"))
                 continue
@@ -268,7 +280,7 @@ def mark_archives_migrated(paths: Paths, names: list[str]) -> list[tuple[str, st
         changed = True
     if changed:
         data["archives"] = archives
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_json_atomic(path, data)
     return results
 
 
@@ -363,6 +375,70 @@ def _frozen_date_from_state(paths: Paths) -> str:
     return str(json.loads(paths.freeze_json.read_text(encoding="utf-8")).get("date", ""))
 
 
+def _minimal_manifest_rows(archive: Path, seven_zip: str) -> list[list[str | int]]:
+    """归档在 manifest 里缺行时，从归档顶层目录重建最小记录。"""
+    sizes: dict[str, int] = {}
+    for path, meta in archive_manifest_of(archive, seven_zip).items():
+        top, sep, _ = path.partition("/")
+        if sep:
+            size = meta.get("size", 0)
+            if isinstance(size, int):
+                sizes[top] = sizes.get(top, 0) + size
+    rows: list[list[str | int]] = []
+    for top, size in sorted(sizes.items()):
+        match = WORK_DIR_RE.match(top)
+        if match is None:
+            LOGGER.warning("归档 %s 顶层目录不符合作品命名，跳过清单重建：%s", archive.name, top)
+            continue
+        rows.append(
+            [
+                archive.name,
+                int(match.group("no")),
+                match.group("title"),
+                match.group("artist"),
+                "",
+                top,
+                size,
+                "",
+                "",
+                "由归档重建",
+            ]
+        )
+    return rows
+
+
+def repair_delivery_state(paths: Paths) -> list[str]:
+    """补齐本地归档缺失的 SHA、manifest 与归档文件级清单。"""
+    if not paths.packages_dir.is_dir():
+        return []
+    local = sorted(paths.packages_dir.glob("*.7z"))
+    if not local:
+        return []
+    notes: list[str] = []
+    seven_zip = resolve_executable(paths.tools.seven_zip, DEFAULT_SEVEN_ZIP)
+    sums = _sha256sums(paths)
+    missing_sums = [archive for archive in local if archive.name not in sums]
+    if missing_sums:
+        write_sha256sums(paths, missing_sums)
+        notes.append(f"SHA256SUMS 补 {len(missing_sums)} 个")
+    manifest_names = {row.get("archive", "") for row in _read_manifest_rows(paths)}
+    missing_rows = [archive for archive in local if archive.name not in manifest_names]
+    if missing_rows:
+        rows: list[list[str | int]] = []
+        for archive in missing_rows:
+            rows.extend(_minimal_manifest_rows(archive, seven_zip))
+        if rows:
+            _merge_manifest_rows(paths, rows)
+            notes.append(f"manifest 补 {len(rows)} 行")
+    known = load_archive_manifest(paths)
+    missing_manifests = [archive for archive in local if archive.name not in known]
+    if missing_manifests:
+        added = append_archive_manifest(paths, missing_manifests)
+        if added:
+            notes.append(f"archive-manifest 补 {added} 个")
+    return notes
+
+
 def register_historical_archives(paths: Paths) -> list[str]:
     """把早于本次冻结日、已在 SHA256SUMS 登记的归档补进历史清单。
 
@@ -413,6 +489,10 @@ def assert_archives_present(paths: Paths) -> dict[str, str]:
 
     已迁出（``migrated``）的归档不要求本机存在。
     """
+    load_historical_archives(paths)  # 先确认历史清单存在且格式有效，再修其它状态
+    repaired = repair_delivery_state(paths)
+    if repaired:
+        LOGGER.info("交付状态自动补齐：%s", "；".join(repaired))
     registered = register_historical_archives(paths)
     if registered:
         LOGGER.info("历史归档自动补登：%s 个（早于本次冻结日）", len(registered))
@@ -441,12 +521,13 @@ def _merge_manifest_rows(paths: Paths, new_rows: list[list[str | int]]) -> None:
     """追加模式：保留其它归档的既有行，替换本次归档的行（冻结口径下旧包行永不变）。"""
     names = {row[0] for row in new_rows}
     kept = [row for row in _read_manifest_rows(paths) if row.get("archive") not in names]
-    with (paths.packages_dir / "manifest.csv").open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(MANIFEST_COLUMNS)
-        for row in kept:
-            writer.writerow([row.get(column, "") for column in MANIFEST_COLUMNS])
-        writer.writerows(new_rows)
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer)
+    writer.writerow(MANIFEST_COLUMNS)
+    for row in kept:
+        writer.writerow([row.get(column, "") for column in MANIFEST_COLUMNS])
+    writer.writerows(new_rows)
+    write_text_atomic(paths.packages_dir / "manifest.csv", buffer.getvalue())
 
 
 def manifest_row(archive: Path, entry: WorkEntry) -> list[str | int]:
@@ -495,7 +576,7 @@ def write_sha256sums(paths: Paths, archives: list[Path]) -> None:
                 kept.append((name, line))
     fresh = [(archive.name, f"{sha256_file(archive)}  {archive.name}") for archive in archived_sorted(archives)]
     lines = [line for _, line in sorted(kept + fresh)]
-    sums.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    write_text_atomic(sums, "\n".join(lines) + ("\n" if lines else ""))
     LOGGER.info("SHA-256：%s（追加 %s 个）", sums, len(fresh))
 
 
@@ -548,7 +629,7 @@ def save_archive_manifest(paths: Paths, manifest: dict[str, dict[str, dict[str, 
     """写归档文件级清单状态；键排序保证重跑字节稳定。"""
     paths.staging.mkdir(parents=True, exist_ok=True)
     path = paths.staging / ARCHIVE_MANIFEST_FILENAME
-    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_text_atomic(path, json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
 def append_archive_manifest(paths: Paths, archives: list[Path]) -> int:
@@ -602,9 +683,17 @@ def pack_sabun(
     if not build_root.is_dir():
         msg = f"SABUN 构建目录不存在：{build_root}；先运行 bofgen sabun 生成"
         raise FileNotFoundError(msg)
-    pruned = prune_delivered(build_root, load_archive_manifest(paths))
-    if pruned:
-        LOGGER.info("SABUN 增量剪枝：剔除与已交付归档一致的文件 %s 个", pruned)
+    if dry_run:
+        pack_root = build_root
+        pruned = 0
+    else:
+        # 在副本上剪枝，出包失败也不破坏可重跑的 sabun-build
+        pack_root = paths.staging / SABUN_PACK_DIRNAME
+        shutil.rmtree(pack_root, ignore_errors=True)
+        shutil.copytree(build_root, pack_root)
+        pruned = prune_delivered(pack_root, load_archive_manifest(paths))
+        if pruned:
+            LOGGER.info("SABUN 增量剪枝：剔除与已交付归档一致的文件 %s 个", pruned)
     items = plan.get("entries", [])
     if not isinstance(items, list):
         msg = "SABUN 计划格式错误：entries 必须是列表"
@@ -622,7 +711,7 @@ def pack_sabun(
         dir_path = find_work_dir(paths.event_dir, no)
         if work is None or dir_path is None:
             continue
-        target = build_root / dir_path.name
+        target = pack_root / dir_path.name
         if not target.is_dir():
             continue
         picks = list(dict.fromkeys(f"{STELLA_BASE}/upload/{item['id']}" for item in matched))
@@ -643,6 +732,8 @@ def pack_sabun(
             )
         )
     if not entries:
+        if not dry_run:
+            shutil.rmtree(pack_root, ignore_errors=True)
         msg = "SABUN 计划里没有可打包的作品"
         raise RuntimeError(msg)
     groups = split_works(entries, limit=limit)
@@ -667,7 +758,7 @@ def pack_sabun(
     if dry_run:
         return summary
     for archive, group in zip(archives, groups, strict=True):
-        create_archive(paths, archive, group, root=build_root)
+        create_archive(paths, archive, group, root=pack_root)
         verify_archive(paths, archive, group)
     new_rows = [
         manifest_row(archive, entry) for group, archive in zip(groups, archives, strict=True) for entry in group
@@ -675,6 +766,7 @@ def pack_sabun(
     _merge_manifest_rows(paths, new_rows)
     write_sha256sums(paths, archives)
     append_archive_manifest(paths, archives)
+    shutil.rmtree(pack_root, ignore_errors=True)
     summary["archives"] = [archive.name for archive in archives]
     return summary
 
@@ -715,9 +807,7 @@ def pack(
             len(not_ready),
             len(failing),
         )
-        (paths.staging / "pack-blocked.json").write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        write_json_atomic(paths.staging / "pack-blocked.json", summary)
         return summary
     groups = split_works(entries, limit=limit)
     date = frozen_date(paths, snapshot)

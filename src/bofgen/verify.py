@@ -101,12 +101,9 @@ def _find_bms_info(dir_path: Path, chart_files: list[Path]) -> BMSInfo | None:
     return None
 
 
-def verify_work(paths: Paths, no: int) -> WorkCheck:
+def verify_dir(no: int, dir_path: Path) -> WorkCheck:
+    """校验指定作品目录；目录名、谱面与 WAV 状态一次查完。"""
     check = WorkCheck(no=no)
-    dir_path = find_work_dir(paths.event_dir, no)
-    if dir_path is None:
-        check.errors.append("作品目录不存在")
-        return check
     check.dir_path = dir_path
     if not NAMED_DIR_RE.match(dir_path.name):
         check.errors.append(f"目录命名不符合 <no>. <title> [<artist>]：{dir_path.name}")
@@ -129,3 +126,12 @@ def verify_work(paths: Paths, no: int) -> WorkCheck:
     if len(chart_files) > CHART_FILE_WARN_COUNT:
         check.warnings.append(f"谱面文件较多（{len(chart_files)} 个），请抽查")
     return check
+
+
+def verify_work(paths: Paths, no: int) -> WorkCheck:
+    dir_path = find_work_dir(paths.event_dir, no)
+    if dir_path is None:
+        check = WorkCheck(no=no)
+        check.errors.append("作品目录不存在")
+        return check
+    return verify_dir(no, dir_path)

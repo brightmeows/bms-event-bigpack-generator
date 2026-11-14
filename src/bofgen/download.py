@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
+import subprocess
 import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
@@ -24,9 +26,11 @@ from urllib.parse import urlencode
 import gdown
 import requests
 
+from .config import resolve_executable
 from .paths import Paths
 from .select import Candidate
 from .snapshot import Snapshot, Work
+from .state import write_json_atomic, write_text_atomic
 from .verify import find_work_dir
 
 LOGGER = logging.getLogger("bofgen.download")
@@ -38,6 +42,9 @@ MIN_SLUG_LENGTH = 3
 # 报告首部行数：标题与空行
 REPORT_HEADER_LINES = 2
 AUTO_KINDS = {"gdrive_file", "dropbox_file", "dropbox_folder", "mediafire", "direct"}
+DEFAULT_SEVEN_ZIP = "7z"
+ARCHIVE_LIST_TIMEOUT = 120
+INVALID_RAW_DIRNAME = "invalid-raw"
 
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"),
@@ -293,7 +300,7 @@ def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: in
                     _download_url(candidate.url, tmp_path)
             else:
                 _download_http(candidate, tmp_path)
-            _check_download_output(tmp_path)
+            check_download_output(paths, tmp_path)
             outcome.path = _finalize(paths, work, candidate, index, tmp_path)
             outcome.size = outcome.path.stat().st_size
         except Exception as exc:  # noqa: BLE001 - 统一重试后记录
@@ -308,17 +315,35 @@ def download_candidate(paths: Paths, work: Work, candidate: Candidate, index: in
     return outcome
 
 
-def _check_download_output(tmp_path: Path) -> None:
-    """校验下载产物非空、非 HTML，zip 产物还需尾部完整。"""
+def check_download_output(paths: Paths, tmp_path: Path) -> None:
+    """校验下载产物非空、非 HTML；zip 查尾部，7z/rar 用 7z l 校验结构。"""
     if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
         msg = "产出文件为空"
         raise RuntimeError(msg)
     if _is_html(tmp_path):
         msg = "产出文件是 HTML 页面（下载被拦截或配额受限）"
         raise RuntimeError(msg)
-    if _sniff_extension(tmp_path) == ".zip" and not _has_zip_eocd(tmp_path):
+    kind = _sniff_extension(tmp_path)
+    if kind == ".zip" and not _has_zip_eocd(tmp_path):
         msg = "产出 zip 缺少结束记录（下载流截断），需重新下载"
         raise RuntimeError(msg)
+    if kind in {".7z", ".rar"}:
+        seven_zip = resolve_executable(paths.tools.seven_zip, DEFAULT_SEVEN_ZIP)
+        try:
+            result = subprocess.run(
+                [seven_zip, "l", "-slt", str(tmp_path)],
+                capture_output=True,
+                text=True,
+                timeout=ARCHIVE_LIST_TIMEOUT,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            msg = f"{kind} 列表校验失败：{exc}"
+            raise RuntimeError(msg) from exc
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()[:300]
+            msg = f"{kind} 列表校验失败（退出码 {result.returncode}）：{detail}"
+            raise RuntimeError(msg)
 
 
 def load_state(paths: Paths) -> dict[str, object]:
@@ -328,11 +353,29 @@ def load_state(paths: Paths) -> dict[str, object]:
 
 
 def save_state(paths: Paths, state: dict[str, object]) -> None:
-    paths.downloads_json.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_json_atomic(paths.downloads_json, state)
+
+
+def _validate_existing(paths: Paths, path: Path) -> bool:
+    """存量 raw 也过同一套完整性检查；坏包移出 raw，避免被当成已完成。"""
+    try:
+        check_download_output(paths, path)
+    except Exception as exc:  # noqa: BLE001 - 坏包统一移走，逐文件记录
+        LOGGER.warning("已有原始包校验失败，移入 %s：%s（%s）", INVALID_RAW_DIRNAME, path.name, exc)
+        target = paths.cache_dir / INVALID_RAW_DIRNAME / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.unlink(missing_ok=True)
+        shutil.move(str(path), str(target))
+        return False
+    return True
 
 
 def _existing_files(paths: Paths, work: Work) -> list[Path]:
-    return sorted(path for path in paths.raw_dir.glob(f"{work.no} *") if path.is_file() and path.stat().st_size > 0)
+    return sorted(
+        path
+        for path in paths.raw_dir.glob(f"{work.no} *")
+        if path.is_file() and path.stat().st_size > 0 and _validate_existing(paths, path)
+    )
 
 
 def download_selections(
@@ -451,8 +494,8 @@ def write_reports(paths: Paths, results: dict[int, WorkDownload], snapshot: Snap
         failed_lines.append("无。")
     if len(manual_lines) == REPORT_HEADER_LINES:
         manual_lines.append("无。")
-    paths.failed_md.write_text("\n".join(failed_lines) + "\n", encoding="utf-8")
-    (paths.staging / "manual.md").write_text("\n".join(manual_lines) + "\n", encoding="utf-8")
+    write_text_atomic(paths.failed_md, "\n".join(failed_lines) + "\n")
+    write_text_atomic(paths.staging / "manual.md", "\n".join(manual_lines) + "\n")
 
 
 def write_reports_from_state(paths: Paths, snapshot: Snapshot) -> None:
@@ -486,8 +529,8 @@ def write_reports_from_state(paths: Paths, snapshot: Snapshot) -> None:
         failed_lines.append("无。")
     if not any_manual:
         manual_lines.append("无。")
-    paths.failed_md.write_text("\n".join(failed_lines) + "\n", encoding="utf-8")
-    (paths.staging / "manual.md").write_text("\n".join(manual_lines) + "\n", encoding="utf-8")
+    write_text_atomic(paths.failed_md, "\n".join(failed_lines) + "\n")
+    write_text_atomic(paths.staging / "manual.md", "\n".join(manual_lines) + "\n")
 
 
 def summarize(results: dict[int, WorkDownload]) -> str:

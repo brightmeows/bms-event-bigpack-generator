@@ -11,7 +11,7 @@
 | `listing` | GDrive 文件夹列举（gdown） |
 | `download` | 各来源下载、状态与报告重建 |
 | `browser` | agent-browser 兜底下载（打开页面、点击下载控件、轮询落盘） |
-| `process` | 解压、按 BMS 命名、递归 HQ 化、原始包清理 |
+| `process` | 解压、按 BMS 命名、递归 HQ 化、同盘暂存换名、原始包清理 |
 | `verify` | 逐作品校验与 WAV 编码识别 |
 | `update` | type 3 UPDATE：修订检出、sha512 基准清单与差量文件计算 |
 | `round` | 一轮 `update` 的轮次状态（冻结指纹、修订集合、已完成集合、phase） |
@@ -24,6 +24,10 @@
 ## 契约
 
 - 状态文件写在暂存目录，字段与语义见 `docs/requirement-append.md`；报告（`failed.md`、`manual.md`、`manifest.csv`）由状态重建。
+- 状态、CSV、SHA 与归档清单一律用 `state` 的原子写；`pack` 的归档先写临时文件、校验通过再换入，避免半截归档覆盖旧包。
+- `download` 在下载层校验 zip 尾部与 7z/rar 列表结构；存量 raw 跳过前复检，坏包移到 `cache/invalid-raw/`。`process` 在 `event_dir.parent/.bofgen-staging/<event>/<no>/` 完成解包、命名、HQ 化与校验，旧目录备份后换名，失败自动还原。
+- `pack`/`delta` 启动时补齐本地归档缺失的 `SHA256SUMS`、`manifest.csv` 与 `archive-manifest.json` 记录；`manifest` 缺行按归档顶层目录重建最小记录。
+- `pack --type 4` 在 `sabun-pack` 副本上剪枝后出包，`sabun-build` 原树保留，出包失败可重跑。
 - 退出码：`0` 完成或仅剩浏览器待办，`1` 逐作品失败或门禁未通过，`3` 存在未裁定歧义；`update` 按退出码逐步停止。
 - 轮次状态 `update-round.json` 以冻结快照的 sha256 与日期为身份：同轮重跑保留 `done_revisions`，重新冻结即重置；进程处理完成后按 `process.json` 回填完成集合。
 - `delta` 出包前要求“已揭示、未 skip、不在基准”的作品都有合法目录，缺失即拒绝出包；全量 `download` 的歧义门禁忽略已有合法目录的作品，`--only` 仍逐个检查。
@@ -46,6 +50,7 @@
 - 依赖 `bms-resource-scripts` 的顶层模块名（`bms`、`fs`、`media`、`options`）；上游改签名或改包名需同步本包与 `uv.lock`。
 - `process` 可重复执行：已有合法目录会跳过；`--reconvert` 用于对已处理作品重跑 HQ 转换（例如补齐子目录 WAV）。状态里的目录名以磁盘实际名称为准，外部改名后重跑会自动同步。
 - `process --force-reunpack` 没有原始包时直接判失败，不再因为旧目录校验通过而返回 skipped；修订重下失败必须停在更新步骤。
+- `process` 的暂存目录在 `event_dir` 同级，保证 rename 同文件系统；换名中断时 `_recover_staging` 会恢复旧目录或丢弃未换入的暂存，不要手工删除 `original.json`。
 - flac 由上游转换函数内部经 PATH 查找，本仓库无法直接传参；配置了 flac 完整路径时，`process_all` 会把该文件所在目录前置进进程 PATH 再开始转换。
 - `pack` 在存在未就绪或校验失败作品时拒绝出包，并写 `pack-blocked.json`；`--reuse-archives` 只重建清单与哈希；`--repack 归档名` 只重建列出的包（其余沿用现有文件并重新核对），重建前会先删除旧归档以免留下改名前的旧条目。
 - 下载临时文件在 `cache/dl/`，产物按魔数纠正扩展名后落 `raw/`；重跑靠已有文件跳过，不依赖列表顺序。

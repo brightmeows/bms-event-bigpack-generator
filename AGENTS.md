@@ -59,8 +59,9 @@ uv run ty check
   每次执行前先同步最新数据并冻结快照。执行口径见 docs/requirement-append.md 第七节与第十节。
 - type 4 APPEND-SABUN 只装 Stella 差分，不混入本体修订；差分按原文件名与包内相对位置整理，
   BMS 与主 BMS 同目录，解压覆盖到作品库即用；未匹配项写暂存目录 `sabun-manual.md`。
-- type 4 增量：`pack --type 4` 出包前按全部已交付 SABUN 归档的文件 CRC 并集剪枝，与任一已交付
-  版本一致的内容不重复交付；`sabun` 抓取缓存需 `--refresh` 才重抓列表，`update` 已固定该开关。
+- type 4 增量：`pack --type 4` 出包前把 `sabun-build` 复制到 `sabun-pack`，在副本上按全部已交付
+  SABUN 归档的文件 CRC 并集剪枝，与任一已交付版本一致的内容不重复交付；出包失败不破坏原树。
+  `sabun` 抓取缓存需 `--refresh` 才重抓列表，`update` 已固定该开关。
 - 历史归档：`pack` 启动时把早于本次冻结日、已在 `SHA256SUMS` 登记的归档自动补进输出目录的 `historical-archives.json`，本轮产出仍可改名重打；已上传网盘的归档在条目标 `migrated: true` 后可从本机删除，`pack` 对其不要求本机存在；`pack` 校验清单与 manifest/SHA 引用的非 migrated 归档，缺失或目标命中历史清单时拒绝出包。
 - 失败门禁：`download` 与 `process` 有逐作品失败返回非零；`delta` 出包前要求“已揭示、未 skip、不在基准”的作品都有合法目录，否则拒绝出包；`pack` 对未就绪或校验失败的作品拒绝出包。浮点 WAV 与源包损坏 WAV 保留原样、仅记警告（理由与判据见需求补充文档）。
 - 歧义门禁：全量 `download` 只拦尚未落地（没有合法作品目录）的作品，已交付作品的遗留歧义不拦路；`--only` 仍逐个检查指定作品。
@@ -73,8 +74,8 @@ uv run ty check
 
 - `bms-resource-scripts` 是 git 依赖（branch main，`uv.lock` 锁定具体版本），任意机器 clone 后 `uv sync` 直接成功；跟进上游改动跑 `uv lock --upgrade`。
 - GDrive 大文件会出现病毒扫描确认页：HTML 响应一律判失败，`download` 会自动解析确认链接并回退直连；配额受限是文件级的，换 IP/代理无效——重试秒结束且持续失败时等窗口重置（实测十余小时自愈），不盲目重跑。另一种症状是连接层限流：批量下载集体 SSL EOF，python 层断而 curl 通，实测约 2 小时自愈，同样等放行后一次补齐。
-- 截断的 zip 会静默入 raw：`_check_download_output` 只查非空非 HTML，GDrive 流中断可能产出大小接近完整包的不完整 zip，直到 `process` 解压报 `BadZipFile` 才暴露且报错不指向重下。`download` 已加尾部 EOCD 快检拦在下载层；遇到历史 raw 里的坏包，删除对应 raw 后重新 `download --force`。
-- 不要给 `process --force-reunpack` 套短 timeout：现有目录先 rmtree 再解压重建，中途被杀会丢作品目录，重跑同命令即可恢复（2026-10-22 实测 No.454/225 丢失后恢复）。没有原始包时该命令直接判失败，不再静默 skipped。process 运行期间也不要并发跑 `delta`，重解窗口会让对账漏作品。
+- 截断归档在下载层拦截：zip 查尾部 EOCD，7z/rar 用 `7z l` 列表校验；存量 raw 在跳过前也复检，坏包移到暂存目录 `cache/invalid-raw/` 后重新下载。数据区损坏仍由 `process` 解压暴露。
+- `process` 解包在同一文件系统的暂存目录完成命名、HQ 化与校验，旧目录先移到暂存备份，换名成功后再删除；中途被杀不会留下半截作品目录，下次 `process` 会恢复旧目录或丢弃未换入的暂存。仍不要套短 timeout，HQ 化耗时长。没有原始包时 `--force-reunpack` 直接判失败，不再静默 skipped。process 运行期间也不要并发跑 `delta`。
 - MEGA 直连在本机网络不通，但经 agent-browser 的浏览器会话可下载；匿名配额耗尽时页面报 Transfer quota exceeded，换代理出口可继续。百度与蓝奏等仍建议手动取回。
 - `download` 与 `browser` 串行执行：并发跑会互相覆盖 `downloads.json` 丢状态；`browser` 全队列跑前确认 raw 里没有已打包作品的原始包——打包会清理 raw，而 `browser` 按 raw 是否存在跳过，会无谓重下已交付作品。
 - 执行顺序 `update-plan` 先于重解（`download --force` / `process --force-reunpack`）：它抓的 sha512 基准清单是重解前状态，重解后重跑即重抓，基准丢失就无法算差量。

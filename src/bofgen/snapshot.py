@@ -21,6 +21,7 @@ from datetime import date as date_cls
 from pathlib import Path
 
 from .paths import Paths
+from .state import write_bytes_atomic, write_json_atomic
 
 FS_PLACEHOLDER_TITLE = "--------"
 
@@ -113,9 +114,9 @@ def freeze(source_toml: Path, source_details: Path | None, paths: Paths, date: s
     snapshot = load_snapshot(source_toml, date=date)
     paths.ensure()
     _backup_previous_freeze(paths, snapshot.date)
-    paths.frozen_toml.write_bytes(source_toml.read_bytes())
+    write_bytes_atomic(paths.frozen_toml, source_toml.read_bytes())
     if source_details is not None and source_details.is_file():
-        paths.frozen_details.write_bytes(source_details.read_bytes())
+        write_bytes_atomic(paths.frozen_details, source_details.read_bytes())
     frozen = load_snapshot(paths.frozen_toml, date=snapshot.date)
     info = {
         "event": paths.event,
@@ -130,7 +131,7 @@ def freeze(source_toml: Path, source_details: Path | None, paths: Paths, date: s
         "max_no": snapshot.max_no,
         "frozen_at": date_cls.today().isoformat(),
     }
-    paths.freeze_json.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_json_atomic(paths.freeze_json, info)
     _ = frozen
     return snapshot
 

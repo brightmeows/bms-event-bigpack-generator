@@ -455,3 +455,32 @@ type 4 只装第三方差分，不混入本体修订。数据源是 STELLAVERSE 
 
 后续批次按设计树推进：批 2 物理层（原子写、重解换名、7z/rar 校验），批 3 C 组命令，
 批 4 E13 出包收敛、`_PACK.json` 与 adopt。
+
+## 十七、鲁棒性改造批 2：物理层原子化（2026-11-14）
+
+状态、CSV、SHA 与报告统一改为原子写：写同目录临时文件后 `Path.replace` 换入，
+写一半被杀不会留下截断的 JSON/CSV。`snapshot` 的冻结 TOML 与 `freeze.json`、
+`downloads.json`、`process.json`、`update-plan.json`、`update-baseline.json`、
+`selection.csv`、`ambiguous.md`、`delta-report.json`、`sabun-entries.json`、
+`sabun-plan.json`、`sabun-manual.md` 均覆盖。
+
+`pack` 的归档改为先写 `.part` 临时包，`7z l` 顶层目录校验通过后换入；重建失败
+不会留下半截归档，也不会先删除旧包。`pack`/`delta` 启动时补齐本地归档缺失的
+`SHA256SUMS`、`manifest.csv` 与 `archive-manifest.json`；manifest 缺行时按归档
+顶层目录重建最小记录（标题、艺术家、目录、大小，备注“由归档重建”）。
+
+`process` 解包改为同盘暂存：在 `event_dir.parent/.bofgen-staging/<event>/<no>/` 完成解压、
+命名、HQ 化与校验，旧目录先移到暂存备份，新目录换名成功并复验后才删除旧目录。
+中途被杀时下次运行恢复旧目录或丢弃未换入的暂存；`--force-reunpack` 不再先
+`rmtree` 现有目录，没有原始包时直接判失败。
+
+下载层补 7z/rar 校验：zip 仍查尾部 EOCD，7z/rar 用 `7z l -slt` 校验结构；存量
+raw 在跳过前复检，坏包移到暂存目录 `cache/invalid-raw/` 后重新下载。数据区损坏
+仍由 `process` 解压暴露。`migrate` 的本地哈希改为流式 `sha256_file`，不再把
+4GiB 归档读进内存。
+
+`pack --type 4` 改为先把 `sabun-build` 复制到暂存目录 `sabun-pack`，在副本上
+做增量剪枝并出包；出包失败不会破坏可重跑的 `sabun-build` 原树。
+
+验证：`ruff`、`ty`、`pytest` 全绿；新增进程暂存换名、旧目录恢复、补充件合并、
+截断 7z 与交付状态补齐用例。真实数据管道仍未跑。

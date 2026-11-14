@@ -52,6 +52,7 @@ from .pack import (
 from .paths import Paths
 from .select import SelectionTable
 from .snapshot import Snapshot, load_snapshot
+from .state import write_text_atomic
 from .verify import find_work_dir
 
 LOGGER = logging.getLogger("bofgen.delta")
@@ -316,17 +317,17 @@ def delta(
         LOGGER.error("未交付作品缺少作品目录，拒绝出包：%s", missing)
         LOGGER.error("先补齐下载与处理，或把确认排除的作品写入 selection-overrides.json 的 skip")
         summary["blocked"] = True
-        (paths.staging / DELTA_REPORT_FILENAME).write_text(
+        write_text_atomic(
+            paths.staging / DELTA_REPORT_FILENAME,
             json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
         return summary
 
     if dry_run:
         summary["dry_run"] = True
-        (paths.staging / DELTA_REPORT_FILENAME).write_text(
+        write_text_atomic(
+            paths.staging / DELTA_REPORT_FILENAME,
             json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
         return summary
 
@@ -404,8 +405,8 @@ def delta(
 
     summary["archives"] = [archive.name for archive in produced]
     summary["post_check"] = "ok"
-    (paths.staging / DELTA_REPORT_FILENAME).write_text(
+    write_text_atomic(
+        paths.staging / DELTA_REPORT_FILENAME,
         json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
     )
     return summary

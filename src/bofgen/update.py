@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .paths import Paths
 from .snapshot import load_snapshot
+from .state import write_json_atomic
 from .verify import find_work_dir
 
 PLAN_FILENAME = "update-plan.json"
@@ -40,7 +41,7 @@ class UpdatePlan:
             "reasons": {str(no): reasons for no, reasons in self.reasons.items()},
         }
         path = paths.staging / PLAN_FILENAME
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_json_atomic(path, payload)
         return path
 
     @classmethod
@@ -136,9 +137,7 @@ def write_baseline(paths: Paths, nos: list[int]) -> dict[int, str]:
             continue
         dir_names[no] = dir_path.name
         manifest[str(no)] = {"dir": dir_path.name, "files": dir_manifest(dir_path)}
-    (paths.staging / BASELINE_FILENAME).write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    write_json_atomic(paths.staging / BASELINE_FILENAME, manifest)
     return dir_names
 
 

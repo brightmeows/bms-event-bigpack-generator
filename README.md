@@ -70,6 +70,7 @@ uv run bofgen status
 
 `sabun` 的差分包归档根挂作品目录：差分 BMS 与主 BMS 同目录，文件名与差分包内相对位置保持不变，
 解压覆盖到作品库后即可直接游玩。差分是第三方谱面，与本体质量、版本无关；应用前建议备份作品库。
+`pack --type 4` 出包前把 `sabun-build` 复制到 `sabun-pack`，在副本上做增量剪枝，原树保留可重跑。
 
 ## 新机接续（已有大包续作）
 
@@ -142,6 +143,7 @@ seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
 - `update-round.json`：一轮 `update` 的冻结指纹、修订集合与已完成集合（轮次生命周期，不随接续迁移）
 - `archive-manifest.json`：已交付归档的文件级清单（差量对账基准；`pack` 自动追加，`delta` 现算回填，接续时建议随迁）
 - `delta-report.json`：最近一次 `delta` 的对账报告
+- `cache/invalid-raw/`：下载层复检失败的原始包（移出 `raw/`，可人工检查后重下）
 - `manual/`：手动补件目录，文件名以 `<编号>` 开头
 
 输出目录中的 `manifest.csv` 记录每个作品的取件链接与大小，`SHA256SUMS` 记录每个归档的 SHA-256；`historical-archives.json` 记录用户确认的历史归档清单与 SHA-256。
@@ -150,6 +152,8 @@ seven_zip = "C:\\Program Files\\7-Zip\\7z.exe"
 
 - 历史归档一律保留：任何已交付归档不删除、不覆盖。`pack` 启动时把早于本次冻结日、已在 `SHA256SUMS` 登记的归档自动补进 `historical-archives.json`，本轮产出仍可改名重打；上传网盘后用 `bofgen migrate` 标记迁出，`pack` 对 migrated 归档不要求本机存在，名字仍防撞。
 - 子命令失败返回非零：`download`、`process` 有逐作品失败返回 1，`pack`、`delta` 门禁未通过返回 1，`download` 存在未裁定歧义返回 3；`update` 按退出码逐步停止，修复后重跑续传。
+- 状态与清单文件逐文件原子写；`pack` 的归档先写临时文件、校验通过再换入，`manifest.csv`、`SHA256SUMS`、`archive-manifest.json` 缺记录时下次出包自动按归档补齐。
+- `process` 解包在同盘暂存目录完成命名、HQ 化与校验，旧目录备份后换名，失败自动还原；下载时 zip 查尾、7z/rar 用 `7z l` 校验，存量坏包移到 `cache/invalid-raw/`。
 - 归档根直挂作品目录，作品目录名为 `<编号>. <标题> [<艺术家>]`（由 BMS 文件内容生成）
 - 单包压缩前大小严格小于 4GiB（默认），单作品自身超限时独占一包
 - 包名格式 `<event>-<date>-<type_order>-<type>-<startno>-<endno>.7z`

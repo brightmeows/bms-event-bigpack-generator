@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from bofgen import cli as cli_module
 from bofgen import delta as delta_module
+from bofgen import download as download_module
+from bofgen import pack as pack_module
 from bofgen import process as process_module
 from bofgen.cli import _blocking_ambiguous
 from bofgen.config import Tools
@@ -183,3 +186,156 @@ def test_download_returns_nonzero_when_a_work_fails(tmp_path: Path, monkeypatch:
     )
 
     assert cli_module.cmd_download(args) == 1
+
+
+def _write_zip(path: Path, files: dict[str, str]) -> None:
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+
+
+def test_process_new_work_uses_staging_and_cleans_raw(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.raw_dir.mkdir(parents=True)
+    paths.event_dir.mkdir(parents=True)
+    _write_zip(paths.raw_dir / "1 test.zip", {"song.bms": "#TITLE Test\n#ARTIST Artist\n#BPM 120\n"})
+
+    result = process_module.process_work(paths, _work(1))
+
+    assert result.status == "processed"
+    assert (paths.event_dir / "1. Test [Artist]").is_dir()
+    assert not list(paths.raw_dir.iterdir())
+    assert not (paths.event_dir.parent / process_module.STAGING_DIRNAME).exists()
+
+
+def test_force_reunpack_replaces_old_directory(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.raw_dir.mkdir(parents=True)
+    paths.event_dir.mkdir(parents=True)
+    _write_zip(paths.raw_dir / "1 old.zip", {"song.bms": "#TITLE Old\n#ARTIST Artist\n#BPM 120\n"})
+    assert process_module.process_work(paths, _work(1)).status == "processed"
+
+    _write_zip(paths.raw_dir / "1 new.zip", {"song.bms": "#TITLE New\n#ARTIST Artist\n#BPM 120\n"})
+    result = process_module.process_work(paths, _work(1), force_reunpack=True)
+
+    assert result.status == "processed"
+    assert (paths.event_dir / "1. New [Artist]").is_dir()
+    assert not (paths.event_dir / "1. Old [Artist]").exists()
+
+
+def test_supplement_merges_into_staged_copy(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.raw_dir.mkdir(parents=True)
+    paths.event_dir.mkdir(parents=True)
+    _write_zip(
+        paths.raw_dir / "1 base.zip",
+        {"song.bms": "#TITLE Test\n#ARTIST Artist\n#BPM 120\n", "base.txt": "base"},
+    )
+    assert process_module.process_work(paths, _work(1)).status == "processed"
+
+    _write_zip(paths.raw_dir / "1 extra.zip", {"extra.txt": "extra"})
+    result = process_module.process_work(paths, _work(1), force_reconvert=True)
+
+    work_dir = paths.event_dir / "1. Test [Artist]"
+    assert result.status == "processed"
+    assert (work_dir / "base.txt").read_text(encoding="utf-8") == "base"
+    assert (work_dir / "extra.txt").read_text(encoding="utf-8") == "extra"
+
+
+def test_recover_staging_restores_old_directory(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.event_dir.mkdir(parents=True)
+    old_dir = paths.event_dir / "1. Old [Artist]"
+    old_dir.mkdir()
+    (old_dir / "song.bms").write_text("#TITLE Old\n#ARTIST Artist\n#BPM 120\n", encoding="utf-8")
+    root = paths.event_dir.parent / process_module.STAGING_DIRNAME / paths.event / "1"
+    root.mkdir(parents=True)
+    old_dir.replace(root / process_module.STAGING_OLD_DIRNAME)
+    (root / process_module.STAGING_ORIGINAL_FILENAME).write_text(
+        json.dumps({"old_name": old_dir.name}), encoding="utf-8"
+    )
+
+    result = process_module.process_work(paths, _work(1))
+
+    assert result.status == "skipped"
+    assert old_dir.is_dir()
+    assert not root.exists()
+
+
+def test_download_rejects_truncated_7z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = _paths(tmp_path)
+    bad = tmp_path / "bad.7z"
+    bad.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"junk")
+
+    class Failed:
+        returncode = 1
+        stdout = ""
+        stderr = "bad archive"
+
+    monkeypatch.setattr(download_module.subprocess, "run", lambda *_args, **_kwargs: Failed())
+
+    with pytest.raises(RuntimeError, match="7z 列表校验失败"):
+        download_module.check_download_output(paths, bad)
+
+
+def test_repair_delivery_state_rebuilds_missing_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = _paths(tmp_path)
+    paths.packages_dir.mkdir(parents=True)
+    archive = paths.packages_dir / "BOF22-20261114-1-NEW-GENERAL-001-001.7z"
+    archive.write_bytes(b"placeholder")
+    monkeypatch.setattr(pack_module, "sha256_file", lambda _path: "deadbeef")
+    monkeypatch.setattr(
+        pack_module,
+        "archive_manifest_of",
+        lambda _archive, _seven_zip: {"1. Test [Artist]/song.bms": {"crc": "00000000", "size": 10}},
+    )
+
+    notes = pack_module.repair_delivery_state(paths)
+
+    assert any("SHA256SUMS" in note for note in notes)
+    assert any("manifest" in note for note in notes)
+    assert any("archive-manifest" in note for note in notes)
+    sums = (paths.packages_dir / "SHA256SUMS").read_text(encoding="utf-8")
+    assert archive.name in sums and "deadbeef" in sums
+    manifest = (paths.packages_dir / "manifest.csv").read_text(encoding="utf-8")
+    assert "1. Test [Artist]" in manifest
+    archived = json.loads((paths.staging / pack_module.ARCHIVE_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    assert archive.name in archived
+    assert pack_module.repair_delivery_state(paths) == []
+
+
+def test_sabun_pack_prunes_a_copy_and_keeps_build_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = _paths(tmp_path)
+    paths.staging.mkdir(parents=True)
+    paths.packages_dir.mkdir(parents=True)
+    work_dir = paths.event_dir / "1. Test [Artist]"
+    work_dir.mkdir(parents=True)
+    build_root = paths.staging / "sabun-build"
+    built = build_root / work_dir.name
+    built.mkdir(parents=True)
+    (built / "diff.bms").write_text("#TITLE Test\n#BPM 120\n", encoding="utf-8")
+    snapshot = Snapshot(date="20261114", source_path=tmp_path / "snapshot.toml", works=[_work(1)])
+    monkeypatch.setattr(pack_module, "assert_archives_present", lambda _paths: {})
+    monkeypatch.setattr(
+        pack_module,
+        "load_plan",
+        lambda _paths: {
+            "build_root": str(build_root),
+            "entries": [{"id": "1", "matched_nos": [1], "warnings": []}],
+        },
+    )
+    monkeypatch.setattr(
+        pack_module,
+        "create_archive",
+        lambda _paths, archive, _group, root=None: archive.write_bytes(b"archive"),
+    )
+    monkeypatch.setattr(pack_module, "verify_archive", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pack_module, "_merge_manifest_rows", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pack_module, "write_sha256sums", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pack_module, "append_archive_manifest", lambda *_args, **_kwargs: None)
+
+    summary = pack_module.pack_sabun(paths, snapshot)
+
+    assert summary["archives"]
+    assert (built / "diff.bms").is_file()
+    assert not (paths.staging / pack_module.SABUN_PACK_DIRNAME).exists()

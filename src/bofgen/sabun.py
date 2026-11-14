@@ -24,6 +24,7 @@ from bms import parse_bms_file
 
 from .paths import Paths
 from .snapshot import Snapshot
+from .state import write_json_atomic, write_text_atomic
 from .verify import find_work_dir
 
 LOGGER = logging.getLogger("bofgen.sabun")
@@ -171,10 +172,7 @@ def fetch_entries(
             break
     result = sorted(by_id.values(), key=lambda item: int(item.id))
     paths.staging.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps([entry.to_dict() for entry in result], ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    write_json_atomic(target, [entry.to_dict() for entry in result])
     LOGGER.info("Stella 条目：%s 个（Event=BOF22 %s 个）", len(result), len(event_entries))
     return result
 
@@ -302,11 +300,11 @@ def match_entries(paths: Paths, snapshot: Snapshot, entries: list[SabunEntry]) -
             if _is_suspect(data, entry.title, entry.artist):
                 manual.append(f"- `{entry.id}` {entry.title} / {entry.artist}（上传者 {entry.uploader}，{entry.date}）")
     if manual:
-        (paths.staging / MANUAL_FILENAME).write_text(
+        write_text_atomic(
+            paths.staging / MANUAL_FILENAME,
             "# SABUN 未匹配清单\n\n以下条目未能自动对应作品编号，需人工确认后写入 `sabun-overrides.json`。\n\n"
             + "\n".join(manual)
             + "\n",
-            encoding="utf-8",
         )
     return entries
 
@@ -384,7 +382,7 @@ def save_plan(paths: Paths, entries: list[SabunEntry], build_root: Path) -> None
         "build_root": str(build_root),
         "entries": [entry.to_dict() for entry in entries],
     }
-    (paths.staging / PLAN_FILENAME).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_json_atomic(paths.staging / PLAN_FILENAME, data)
 
 
 def load_plan(paths: Paths) -> dict[str, object]:
