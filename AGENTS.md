@@ -9,7 +9,7 @@
 ## 管道
 
 `snapshot` → `select` → `download` / `browser` → `process` → `update-plan` → `pack` / `delta` / `sabun`，
-`status` 查看进度。
+`update` 把其中一轮完整编排成一条命令，`migrate` 登记已上传网盘的归档，`status` 查看进度。
 
 | 子命令 | 作用 |
 | --- | --- |
@@ -21,6 +21,8 @@
 | `pack` | 按 4GiB 切分、生成 7z、`manifest.csv` 与 `SHA256SUMS` |
 | `delta` | 归档清单对账（当前目录减去已交付清单），一次产出 type 1/2/3 更新包；新批次不再重打全集，只出增量 |
 | `sabun` | 抓取 Stella BOF22 差分，下载匹配后产出 type 4 APPEND-SABUN 包 |
+| `update` | 一轮更新一次到位：数据源同步、冻结、裁定、修订检出、下载、重解、type 1/2/3、type 4；失败即停并给指引，重跑续传 |
+| `migrate` | 把已上传网盘的归档标记 `migrated`（哈希以 `SHA256SUMS` 为权威，本地存在时先核对） |
 | `status` | 汇总已下载、已处理、待下载、待浏览器与失败数 |
 
 ## 新设备上手
@@ -57,6 +59,8 @@ uv run ty check
   每次执行前先同步最新数据并冻结快照。执行口径见 docs/requirement-append.md 第七节与第十节。
 - type 4 APPEND-SABUN 只装 Stella 差分，不混入本体修订；差分按原文件名与包内相对位置整理，
   BMS 与主 BMS 同目录，解压覆盖到作品库即用；未匹配项写暂存目录 `sabun-manual.md`。
+- type 4 增量：`pack --type 4` 出包前按全部已交付 SABUN 归档的文件 CRC 并集剪枝，与任一已交付
+  版本一致的内容不重复交付；`sabun` 抓取缓存需 `--refresh` 才重抓列表，`update` 已固定该开关。
 - 打包前确认：每次 `pack` 前先列出输出目录现有归档，向用户确认哪些属于历史归档，写入输出目录的 `historical-archives.json`；已上传网盘的归档在条目标 `migrated: true` 后可从本机删除，`pack` 对其不要求本机存在；`pack` 校验清单与 manifest/SHA 引用的非 migrated 归档，缺失或目标命中历史清单时拒绝出包。
 - 失败门禁：任一作品下载、解压、命名或解析失败时拒绝打包；浮点 WAV 与源包损坏 WAV 保留原样、仅记警告（理由与判据见需求补充文档）。
 - 状态文件是唯一进度来源：`freeze.json`、`selection.csv`、`downloads.json`、`process.json`、`failed.md`、`manual.md`；报告由状态重建，不手工修补。

@@ -75,7 +75,8 @@ ignore = [
 # 新增豁免必须在本表登记并写明理由。
 [tool.ruff.lint.per-file-ignores]
 # TRY400：main 捕获的 ConfigError 是用户配置问题，打日志无需堆栈。
-"src/bofgen/cli.py" = ["PLR0912", "PLR0915", "TRY400"]
+# PLR0911：cmd_update 编排层每步失败即停，多返回就是流程语义本身。
+"src/bofgen/cli.py" = ["PLR0911", "PLR0912", "PLR0915", "TRY400"]
 # delta 的主编排函数串起对账与三类分发，拆散会破坏对账到打包的原子顺序。
 "src/bofgen/delta.py" = ["PLR0912", "PLR0913", "PLR0915", "PLR0917"]
 "src/bofgen/download.py" = ["PLR0913", "PLR0915", "PLR0917"]

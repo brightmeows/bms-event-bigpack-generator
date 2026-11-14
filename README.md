@@ -57,6 +57,13 @@ uv run bofgen pack --type 3                         # 只装变更文件的 UPDA
 uv run bofgen sabun --dry-run   # 抓取 Event=BOF22 与全站近月条目，下载、匹配、整理
 uv run bofgen sabun             # 整理后出包；未匹配项见暂存目录 sabun-manual.md
 
+# 9. 一轮更新一次到位（第 6-8 步的编排；失败即停，修复后重跑续传）
+uv run bofgen update --source ~/Codes/manbow-event-data/events/152.toml \
+  --details ~/Codes/manbow-event-data/events/152.details.toml
+
+# 10. 归档上传网盘后标记迁出（之后可从本机删除，pack 不再要求其存在）
+uv run bofgen migrate BOF22-20261113-3-UPDATE-001-475.7z
+
 # 进度
 uv run bofgen status
 ```

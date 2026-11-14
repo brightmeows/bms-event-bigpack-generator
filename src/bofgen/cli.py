@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from .browser import DEFAULT_AGENT_BROWSER, download_name, fetch_via_browser, move_download, reset_session
@@ -207,6 +209,193 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    """一轮更新一次到位：同步→冻结→裁定→修订检出→下载→重解→type 3→type 4。
+
+    任一步失败即停并给出人工指引；各子命令幂等，修复后重跑本命令即续传。
+    已处理完的修订作品不再强制重下重解（按作品目录是否存在判定待办）。
+    """
+    paths = _paths_from_args(args)
+    # 基准必须在冻结前取：同日二次冻结会让"最新历史快照"变成今天这份，自己跟自己比对
+    baseline_path = latest_baseline_snapshot(paths)
+    if baseline_path is None:
+        LOGGER.warning("暂存目录没有历史冻结快照，跳过修订检出（首次运行）")
+
+    def ns(**overrides: object) -> argparse.Namespace:
+        values: dict[str, object] = {
+            "config": args.config,
+            "event": args.event,
+            "snapshot_id": args.snapshot_id,
+            "verbose": args.verbose,
+            "command": "update",
+            "func": None,
+        }
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    def run(step: str, guidance: str, handler: Callable[[], int]) -> bool:
+        LOGGER.info("=== update · %s ===", step)
+        try:
+            code = handler()
+        except Exception as exc:  # noqa: BLE001 - 编排层兜底：单步异常视同该步失败，交给人工指引
+            LOGGER.error("%s 异常：%s", step, exc)
+            code = 1
+        if code != 0:
+            LOGGER.error("停在 %s。修复后重跑 bofgen update 续传。指引：%s", step, guidance)
+            return False
+        return True
+
+    def sync() -> int:
+        if not args.source:
+            LOGGER.warning("未提供 --source，跳过数据源同步")
+            return 0
+        repo = Path(args.source).parent
+        result = subprocess.run(
+            ["git", "-C", str(repo), "pull", "--ff-only"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            LOGGER.error("数据源拉取失败：%s", (result.stderr or result.stdout).strip()[:300])
+            return 2
+        LOGGER.info("数据源已同步：%s", (result.stdout or "").strip()[:120])
+        return 0
+
+    if not run("数据源同步", "解决数据源仓库的 git 冲突或网络问题后重跑", sync):
+        return 1
+
+    steps = [
+        (
+            "冻结快照",
+            "确认 --source/--details 指向 manbow-event-data 的 events/152.toml 与 152.details.toml",
+            lambda: cmd_snapshot(ns(source=args.source, details=args.details, date=None)),
+        ),
+        (
+            "取件决策",
+            "查看暂存目录 ambiguous.md，裁定后写入 selection-overrides.json",
+            lambda: cmd_select(ns()),
+        ),
+        (
+            "修订检出",
+            "确认暂存目录 update-plan.json 的修订编号符合预期",
+            (lambda: cmd_update_plan(ns(baseline=str(baseline_path)))) if baseline_path else (lambda: 0),
+        ),
+    ]
+    for step, guidance, handler in steps:
+        if not run(step, guidance, handler):
+            return 1
+
+    plan_path = paths.staging / "update-plan.json"
+    revisions: list[int] = []
+    if plan_path.is_file():
+        payload = json.loads(plan_path.read_text(encoding="utf-8"))
+        revisions = [int(no) for no in payload.get("nos", [])]
+    frozen_path = Path(paths.frozen_toml)
+    frozen_mtime = frozen_path.stat().st_mtime if frozen_path.is_file() else 0.0
+
+    def _stale(no: int) -> bool:
+        work_dir = find_work_dir(paths.event_dir, no)
+        return work_dir is None or work_dir.stat().st_mtime < frozen_mtime
+
+    pending = [no for no in revisions if _stale(no)]
+    LOGGER.info("修订作品 %s 个，其中待重解 %s 个", len(revisions), len(pending))
+
+    pending_text = ",".join(str(no) for no in pending)
+
+    def download_revisions() -> int:
+        if not pending:
+            return 0
+        return cmd_download(ns(only=pending_text, force=True, workers=4, gdrive=3, per_host=2))
+
+    if not run(
+        "下载修订作品",
+        "看 failed.md 与 manual.md：失败重试、受限来源跑 bofgen browser 或手动放入 raw/ 后重跑",
+        download_revisions,
+    ):
+        return 1
+
+    def download_new() -> int:
+        return cmd_download(ns(only=None, force=False, workers=4, gdrive=3, per_host=2))
+
+    if not run("下载新作品", "同修订下载指引", download_new):
+        return 1
+
+    def browser_queue() -> int:
+        _snapshot, table = _load_table(paths)
+        queued = [
+            item.work.no
+            for item in table.selections
+            if any(candidate.kind in BROWSER_KINDS for candidate in item.picks)
+            and find_work_dir(paths.event_dir, item.work.no) is None
+        ]
+        if not queued:
+            LOGGER.info("浏览器队列无未交付作品，跳过")
+            return 0
+        return cmd_browser(ns(only=",".join(str(no) for no in queued), session="bofgen-browser", save_state=True))
+
+    if not run(
+        "浏览器兜底下载",
+        "受限来源配额耗尽时换代理出口；手动下载的文件按 raw/<no> <slug>.<ext> 放入后重跑",
+        browser_queue,
+    ):
+        return 1
+
+    def process_revisions() -> int:
+        if not pending:
+            return 0
+        return cmd_process(ns(only=pending_text, no_cleanup=False, reconvert=False, force_reunpack=True))
+
+    if not run(
+        "重解修订作品",
+        "本步耗时较长不要套短超时；HQ 转换失败见 processing-failed.md，浮点 WAV 保留属正常警告",
+        process_revisions,
+    ):
+        return 1
+
+    def process_new() -> int:
+        return cmd_process(ns(only=None, no_cleanup=False, reconvert=False, force_reunpack=False))
+
+    if not run("处理新作品", "看 processing-failed.md", process_new):
+        return 1
+
+    if not run(
+        "type 1/2/3 对账出包",
+        "看 pack-blocked.json；缺 historical-archives.json 登记时先确认历史归档再补登记",
+        lambda: cmd_delta(ns(dry_run=False, fs_nos=None, max_gib=args.max_gib)),
+    ):
+        return 1
+
+    def sabun_step() -> int:
+        try:
+            return cmd_sabun(
+                ns(
+                    since=args.since,
+                    max_pages=60,
+                    workers=4,
+                    refresh=True,
+                    dry_run=False,
+                    no_pack=False,
+                    max_gib=args.max_gib,
+                )
+            )
+        except RuntimeError as exc:
+            if "没有可打包的作品" in str(exc):
+                LOGGER.info("Stella 侧无新增差分，跳过 type 4")
+                return 0
+            raise
+
+    if not run(
+        "type 4 Stella 差分",
+        "看 sabun-manual.md；无新增差分属正常跳过",
+        sabun_step,
+    ):
+        return 1
+
+    LOGGER.info("update 全部完成")
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot = load_snapshot(paths.frozen_toml)
@@ -268,6 +457,8 @@ def cmd_update_plan(args: argparse.Namespace) -> int:
         return 2
     plan = plan_updates(paths, baseline_path)
     if not plan.nos:
+        # 空计划也要落盘：否则下游会继续读到上一轮的修订集合
+        plan.save(paths)
         LOGGER.info("对比基准 %s：无修订作品，无需 UPDATE 包", baseline_path.name)
         return 0
     write_baseline(paths, plan.nos)
@@ -466,6 +657,12 @@ def build_parser() -> argparse.ArgumentParser:
     migrate = sub.add_parser("migrate", help="把已上传网盘的归档标记为 migrated（可从本机删除）")
     migrate.add_argument("archives", nargs="+", help="归档名，如 BOF22-20261113-3-UPDATE-001-474.7z")
     migrate.set_defaults(func=cmd_migrate)
+    update = sub.add_parser("update", help="一轮更新一次到位：同步→冻结→裁定→下载→重解→type 3/4，失败即停可续传")
+    update.add_argument("--source", help="来源 152.toml 路径（同 snapshot）")
+    update.add_argument("--details", help="来源 152.details.toml 路径（同 snapshot）")
+    update.add_argument("--since", default="2026-10-01", help="sabun 全站扫描的发布日期下限")
+    update.add_argument("--max-gib", type=float, default=4.0, help="单包压缩前大小上限（GiB）")
+    update.set_defaults(func=cmd_update)
     browser = sub.add_parser("browser", help="用 agent-browser 处理 OneDrive/MEGA/百度/蓝奏")
     browser.add_argument("--only", help="只处理指定作品编号，逗号分隔")
     browser.add_argument("--session", default="bofgen-browser", help="agent-browser 会话名")
