@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from bofgen import delta as delta_module
 from bofgen.config import Tools
 from bofgen.paths import Paths
 from bofgen.process import _check_revision_content, _dedupe_archives
-from bofgen.select import Candidate
-from bofgen.snapshot import Work
+from bofgen.select import Candidate, SelectionTable
+from bofgen.snapshot import Snapshot, Work
 from bofgen.update import delivered_baseline_snapshot
 
 
@@ -114,3 +115,22 @@ def test_delivered_baseline_snapshot_prefers_delivered_date(tmp_path: Path) -> N
     (paths.staging / "snapshot-152-20261207.toml").unlink()
     baseline = delivered_baseline_snapshot(paths)
     assert baseline is not None and baseline.name == "snapshot-152-20261113.toml"
+
+
+def test_delta_gate_ignores_withdrawn_work_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = _paths(tmp_path)
+    paths.staging.mkdir(parents=True)
+    paths.packages_dir.mkdir(parents=True)
+    snapshot = Snapshot(date="20261207", source_path=tmp_path / "snapshot.toml", works=[_work(90, addr=[])])
+    table = SelectionTable(date="20261207", selections=[])
+    monkeypatch.setattr(delta_module, "assert_archives_present", lambda _paths: {})
+    monkeypatch.setattr(delta_module, "load_archive_manifest", lambda _paths: {})
+    monkeypatch.setattr(delta_module, "scan_event_dir", lambda _paths: {90: {}})
+    monkeypatch.setattr(delta_module, "_resolve_fs_nos", lambda _paths, _fs_nos: set())
+
+    summary = delta_module.delta(paths, snapshot, table, dry_run=True)
+
+    assert summary.get("blocked") is not True
+    assert summary.get("missing") in (None, [])
+    report = json.loads((paths.staging / "delta-report.json").read_text(encoding="utf-8"))
+    assert report["missing"] == []

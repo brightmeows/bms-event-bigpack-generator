@@ -254,7 +254,11 @@ def delta(
     fs_resolved = _resolve_fs_nos(paths, fs_nos)
 
     snapshot_nos = {work.no for work in snapshot.revealed}
-    unknown = sorted(set(dir_files) - snapshot_nos)
+    registered_nos = {work.no for work in snapshot.works}
+    for no in sorted(set(dir_files) - snapshot_nos):
+        if no in registered_nos:
+            LOGGER.warning("No.%s 未揭示（公开终了或 FS 占位），目录保留，不参与本轮出包", no)
+    unknown = sorted(set(dir_files) - registered_nos)
     if unknown:
         msg = f"目录里有快照未登记的作品，请先刷新快照并冻结：{unknown}"
         raise RuntimeError(msg)
