@@ -68,8 +68,9 @@ DEPRECATED_TOKENS = ("not recommended", "使用しないでください", "legac
 # （251 BGA単体、222 KEY ONLY、174 譜面単体、115 追加パッチ、100 修正差分、15 追加譜面、60 差分追加、78 chart append）
 ATTACHMENT_TOKENS = (
     "key only",
-    "bga単体",
-    "譜面単体",
+    "単体",
+    "のみ",
+    "file only",
     "追加譜面",
     "追加パッチ",
     "修正差分",

@@ -10,6 +10,7 @@ import pytest
 from bofgen.config import Tools
 from bofgen.paths import Paths
 from bofgen.process import _check_revision_content, _dedupe_archives
+from bofgen.select import Candidate
 from bofgen.snapshot import Work
 
 
@@ -81,3 +82,14 @@ def test_revision_content_gate_passes_healthy_and_first_delivery(tmp_path: Path)
     # 无基线（首轮交付）不适用
     (paths.staging / "update-baseline.json").unlink()
     _check_revision_content(paths, _work(47), staged)
+
+
+def test_subset_marker_tokens_mark_attachments() -> None:
+    for label in ("(wmv bga file only)", "(追加譜面のみ)", "(bga単体)", "(音源のみ)"):
+        candidate = Candidate(label=label, url="https://example.com/x", kind="gdrive_file")
+        candidate.scored(label)
+        assert candidate.attach, label
+    # 已知残留缺口：前置配对把完整包注释贴到补丁链接上时不含子集词，靠内容证据门兜底
+    candidate = Candidate(label="(ogg + MP4 BGA)", url="https://example.com/x", kind="gdrive_file")
+    candidate.scored("(ogg + MP4 BGA)")
+    assert not candidate.attach
