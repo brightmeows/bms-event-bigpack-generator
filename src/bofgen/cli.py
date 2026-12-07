@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
 import logging
 import subprocess
@@ -61,7 +62,14 @@ from .select import (
 )
 from .snapshot import Snapshot, freeze, load_snapshot
 from .state import write_json_atomic
-from .update import BASELINE_FILENAME, PLAN_FILENAME, latest_baseline_snapshot, packed_nos, plan_updates, write_baseline
+from .update import (
+    BASELINE_FILENAME,
+    PLAN_FILENAME,
+    delivered_baseline_snapshot,
+    packed_nos,
+    plan_updates,
+    write_baseline,
+)
 from .verify import find_raw_files, find_work_dir
 
 LOGGER = logging.getLogger("bofgen")
@@ -243,6 +251,17 @@ def _state_from_results(snapshot: Snapshot, results: dict[int, WorkDownload]) ->
     return {"date": snapshot.date, "works": works}
 
 
+def _merged_download_state(paths: Paths, snapshot: Snapshot, results: dict[int, WorkDownload]) -> dict[str, object]:
+    """合并既有下载状态：--only 只更新本次触达的作品，不丢其他作品的溯源。"""
+    prior = load_state(paths)
+    prior_works = prior.get("works")
+    merged: dict[str, object] = dict(prior_works) if isinstance(prior_works, dict) else {}
+    updated = _state_from_results(snapshot, results)["works"]
+    if isinstance(updated, dict):
+        merged.update(updated)
+    return {"date": snapshot.date, "works": merged}
+
+
 def cmd_download(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     snapshot, table = _load_table(paths)
@@ -263,17 +282,23 @@ def cmd_download(args: argparse.Namespace) -> int:
         args.gdrive,
         args.per_host,
     )
-    results = download_selections(
-        paths,
-        tasks,
-        workers=args.workers,
-        per_host=args.per_host,
-        gdrive_host=args.gdrive,
-        force=args.force,
-        on_progress=lambda current: save_state(paths, _state_from_results(snapshot, current)),
-    )
-    write_reports(paths, results, snapshot)
-    save_state(paths, _state_from_results(snapshot, results))
+    # 看门狗：下载收尾曾出现 worker 线程空转内核态的僵死（无栈可抓），
+    # 600 秒周期把全线程栈落 stderr，下次复现自带尸检。
+    faulthandler.dump_traceback_later(600, repeat=True)
+    try:
+        results = download_selections(
+            paths,
+            tasks,
+            workers=args.workers,
+            per_host=args.per_host,
+            gdrive_host=args.gdrive,
+            force=args.force,
+            on_progress=lambda current: save_state(paths, _merged_download_state(paths, snapshot, current)),
+        )
+        write_reports(paths, results, snapshot)
+        save_state(paths, _merged_download_state(paths, snapshot, results))
+    finally:
+        faulthandler.cancel_dump_traceback_later()
     write_reports_from_state(paths, snapshot)
     LOGGER.info(summarize(results))
     LOGGER.info("失败清单：%s；手动清单：%s", paths.failed_md, paths.staging / "manual.md")
@@ -416,7 +441,7 @@ def cmd_update(args: argparse.Namespace) -> int:
     """
     paths = _paths_from_args(args)
     # 基准必须在冻结前取：同日二次冻结会让"最新历史快照"变成今天这份，自己跟自己比对
-    baseline_path = latest_baseline_snapshot(paths)
+    baseline_path = delivered_baseline_snapshot(paths)
     if baseline_path is None:
         LOGGER.warning("暂存目录没有历史冻结快照，跳过修订检出（首次运行）")
         # 首次运行不能读到上一轮残留的修订计划
@@ -741,7 +766,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_update_plan(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
-    baseline_path = Path(args.baseline) if args.baseline else latest_baseline_snapshot(paths)
+    baseline_path = Path(args.baseline) if args.baseline else delivered_baseline_snapshot(paths)
     if baseline_path is None or not baseline_path.is_file():
         LOGGER.error("找不到历史冻结快照作基准：请用 --baseline 指定 snapshot-<id>-<日期>.toml")
         return 2
@@ -864,7 +889,7 @@ def cmd_browser(args: argparse.Namespace) -> int:
     results = download_selections(paths, tasks, force=False)
     write_reports(paths, results, snapshot)
     if args.save_state:
-        save_state(paths, _state_from_results(snapshot, results))
+        save_state(paths, _merged_download_state(paths, snapshot, results))
         write_reports_from_state(paths, snapshot)
     LOGGER.info(summarize(results))
     failed = sorted(no for no, record in results.items() if record.status == "failed")

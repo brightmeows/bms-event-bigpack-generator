@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from bofgen import delta as delta_module
+from bofgen.cli import _merged_download_state
 from bofgen.config import Tools
+from bofgen.download import WorkDownload
 from bofgen.paths import Paths
 from bofgen.process import _check_revision_content, _dedupe_archives
 from bofgen.select import Candidate, SelectionTable
@@ -134,3 +136,21 @@ def test_delta_gate_ignores_withdrawn_work_dirs(tmp_path: Path, monkeypatch: pyt
     assert summary.get("missing") in (None, [])
     report = json.loads((paths.staging / "delta-report.json").read_text(encoding="utf-8"))
     assert report["missing"] == []
+
+
+def test_merged_download_state_keeps_untouched_works(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.staging.mkdir(parents=True)
+    (paths.staging / "downloads.json").write_text(
+        '{"date": "20261207", "works": {"42": {"status": "done", "files": []}}}',
+        encoding="utf-8",
+    )
+    snapshot = Snapshot(date="20261208", source_path=tmp_path / "snapshot.toml", works=[])
+    results = {170: WorkDownload(no=170)}
+
+    state = _merged_download_state(paths, snapshot, results)
+
+    works = state["works"]
+    assert isinstance(works, dict)
+    assert set(works) == {"42", "170"}
+    assert state["date"] == "20261208"
