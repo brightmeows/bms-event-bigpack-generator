@@ -91,7 +91,15 @@ uv run ty check
 - FINAL STRIKER LIST 的作品表要用真浏览器渲染后提取（agent-browser），readable 抓取只回 headline，拿不到表。
 - 数据源仓库每小时自动抓取出 PR，禁 merge commit 需 squash 合并；数据未到位时可 `gh workflow run update-hourly.yml -R brightmeows/manbow-event-data` 手动触发。
 - `flac` 命令行编码器不支持 32 位浮点 WAV（format type 3），转换失败后保留原文件并记警告。
-- 基准快照按“上一轮冻结日”落盘，同日重冻不再生成当日中间态快照；若暂存目录出现同日中间态
-  `snapshot-152-<today>.toml`（旧版本遗留），删掉它，否则 `update-plan` 以它为基准会漏检当日未交付的修订。
+- `update-plan` 检出基准取最近交付冻结日（从 manifest.csv 归档名推导）对应的 dated 快照，缺失才回退
+  最新 dated 并告警：未交付轮晋升的基准快照不会再漏检修订（2026-12-07 No.449 实锤的机制化修复）。
+  基准快照仍按“上一轮冻结日”落盘，同日重冻不生成当日中间态快照。
+- 取件候选的注释前置/后置因作者而异，作者标签也会说谎（No.371“本体+追加”实为单谱面差分）：
+  修订重解有内容证据门，解包结果音频或谱面全失即拒绝换入并保留旧目录；歧义覆写前先核对内容
+  证据，不轻信标签文字。
+- 公開終了（撤包）作品的目录保留原地（作者明示“保管はご自由に”），delta 门禁放行并记 warning，
+  不参与出包。
+- 未交付的缺陷草稿归档可删除并同步清理 SHA256SUMS/manifest.csv 行；历史不可变约束只针对已
+  交付（已上传或确认保留）的归档（2026-12-08 旧污染包 001-468 处置实锤）。
 - HQ 转换按目录逐层执行（`process` 会递归子目录，如 `keysounds/`），调用 `bms-resource-scripts` 的函数本身只处理单层。
 - 使用前确认外部命令存在：`7z`（打包）、`flac`（HQ 化）、`agent-browser`（兜底下载）。

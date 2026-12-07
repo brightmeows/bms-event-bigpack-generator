@@ -224,7 +224,9 @@ commit，导出 `events/<id>.toml` 与 `<id>.details.toml` 后用 `snapshot
 --source/--details` 冻结；`freeze.json` 的 `sha256` 与该 commit 的文件内容逐一
 比对验证（BOF22 二批实测 `55ea923` 与 `87ef00fb…` 吻合）。基准快照无需手工造：
 下次 `snapshot` 刷新时自动把现有冻结按日期备份为 `snapshot-<id>-<date>.toml`，
-供 `update-plan` 缺省取用。
+供 `update-plan` 取用。检出基准取“最近交付冻结日”（`manifest.csv` 归档名推导）
+对应的 dated 快照，而非无条件取最新：未交付轮晋升的 dated 快照不会把未交付
+修订吸收进基准（2026-12-07 No.449 实锤）；对应快照缺失时回退最新 dated 并告警。
 
 ### 作品目录重建与 UPDATE 应用
 

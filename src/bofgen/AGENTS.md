@@ -28,6 +28,8 @@
 - 状态文件写在暂存目录，字段与语义见 `docs/requirement-append.md`；报告（`failed.md`、`manual.md`、`manifest.csv`）由状态重建。
 - 状态、CSV、SHA 与归档清单一律用 `state` 的原子写；`pack` 的归档先写临时文件、校验通过再换入，避免半截归档覆盖旧包。
 - `download` 在下载层校验 zip 尾部与 7z/rar 列表结构；存量 raw 跳过前复检，坏包移到 `cache/invalid-raw/`。`process` 在 `event_dir.parent/.bofgen-staging/<event>/<no>/` 完成解包、命名、HQ 化与校验，旧目录备份后换名，失败自动还原。
+  `process` 解包前按内容哈希去重归档（force 重下的同名副本只解一次）；修订重解（force_reunpack）有内容证据门：update-baseline 记录该作品且重解结果音频或谱面全失即拒绝换入，旧目录保持原状（首轮交付无基线不适用）。
+- `downloads.json` 写入合并既有条目（`--only` 只更新触达作品，不丢其他作品溯源）；`cmd_download` 挂 faulthandler 看门狗，600 秒周期把全线程栈落 stderr（下载收尾僵死的自动尸检）。
 - `pack`/`delta` 启动时补齐本地归档缺失的 `SHA256SUMS`、`manifest.csv` 与 `archive-manifest.json` 记录；`manifest` 缺行按归档顶层目录重建最小记录。
 - `pack --type 4` 在 `sabun-pack` 副本上剪枝后出包，`sabun-build` 原树保留，出包失败可重跑。
 - UPDATE 与 SABUN 归档根带 `_PACK.json`（`version`、归档名、type、date、range、works 的 files/deleted/renamed_from）；type 1/2 不带，`verify` 忽略该文件。删除与改名基准取最新基础包加后续 UPDATE，SABUN 不作为本体删除基准。
@@ -35,7 +37,8 @@
 - 下载错误类型固定为 quota/rate_limit/auth/html/truncated/network/not_found/disk/browser/unknown，`retry-failed` 默认只重跑 network 与 truncated，旧状态无类型记 unknown。
 - `status --json` 输出 `schema_version`、snapshot、counts、works、gates 与 round；门禁阻断项来自下载失败、处理失败与未交付作品的目录缺失。
 - 轮次状态 `update-round.json` 以冻结快照的 sha256 与日期为身份：同轮重跑保留 `done_revisions`，重新冻结即重置；进程处理完成后按 `process.json` 回填完成集合。
-- `delta` 出包前要求“已揭示、未 skip、不在基准”的作品都有合法目录，缺失即拒绝出包；全量 `download` 的歧义门禁忽略已有合法目录的作品，`--only` 仍逐个检查。
+- `update-plan` 检出基准取最近交付冻结日（manifest.csv 归档名推导）对应的 dated 快照，缺失回退最新 dated 并告警；未交付轮晋升的基准快照不再漏检修订。
+- `delta` 出包前要求“已揭示、未 skip、不在基准”的作品都有合法目录，缺失即拒绝出包；目录里有快照已登记但未揭示的作品（公開終了、FS 占位）记 warning 并放行，快照未登记的才拒绝。全量 `download` 的歧义门禁忽略已有合法目录的作品，`--only` 仍逐个检查。
 - 归档文件级清单（`archive-manifest.json`）是差量对账基准：`pack` 成功后自动追加本次归档清单，`delta` 优先读清单、有本体而无清单时现算回填；清单不参与冻结口径（可随时从归档重建），但接续时建议随迁。
 - 冻结口径：已产出的归档与 `manifest.csv`、`SHA256SUMS` 旧行永不重写，`pack` 按追加模式只加本次包的行；
   历史归档一律保留，不删除、不覆盖；已上传网盘的归档在 `historical-archives.json`
