@@ -11,6 +11,7 @@ from bofgen import delta as delta_module
 from bofgen.cli import _merged_download_state
 from bofgen.config import Tools
 from bofgen.download import WorkDownload
+from bofgen.pack import WorkEntry, archive_ranges
 from bofgen.paths import Paths
 from bofgen.process import _check_revision_content, _dedupe_archives
 from bofgen.select import Candidate, SelectionTable
@@ -154,3 +155,14 @@ def test_merged_download_state_keeps_untouched_works(tmp_path: Path) -> None:
     assert isinstance(works, dict)
     assert set(works) == {"42", "170"}
     assert state["date"] == "20261208"
+
+
+def test_update_and_sabun_ranges_end_at_snapshot_max() -> None:
+    def entry(no: int) -> WorkEntry:
+        return WorkEntry(work=_work(no), dir_name=f"{no}. X", dir_path=Path("/x"), size=1)
+
+    groups = [[entry(42)], [entry(449)]]
+    # UPDATE：首包 001 起，末包到快照全局最大（不随装包集合缩水）
+    assert archive_ranges(groups, 1, 475) == [(1, 42), (43, 475)]
+    # SABUN：同为 001 起、末包到全局最大
+    assert archive_ranges(groups, 1, 473) == [(1, 42), (43, 473)]

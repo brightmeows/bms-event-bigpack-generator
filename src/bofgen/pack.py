@@ -143,8 +143,9 @@ def archive_ranges(
     groups: list[list[WorkEntry]], global_min: int | None, global_max: int | None
 ) -> list[tuple[int, int]]:
     """包名起止编号：首包从 global_min 起（type 1 接续第一组末端，type 2 为 001，
-    UPDATE 为 001）；后续包固定接续前包 endno+1（即使中间有洞）、endno 取包内实际最大；
-    末包兜底 global_max。传 None 的边缘用实际值（如 UPDATE 修订散集的末端）。"""
+    UPDATE 为 001）；后续包固定接续前包 endno+1（即使中间有洞）、中间包 endno 取
+    包内实际最大；末包兜底 global_max。global_max 传 None 只用于无全局编号的边缘。
+    """
     ranges: list[tuple[int, int]] = []
     prev_end: int | None = None
     for index, group in enumerate(groups):
@@ -843,7 +844,7 @@ def pack_sabun(
         raise RuntimeError(msg)
     groups = split_works(entries, limit=limit)
     date = frozen_date(paths, snapshot)
-    ranges = archive_ranges(groups, 1, None)
+    ranges = archive_ranges(groups, 1, snapshot.max_no)
     archives = [
         paths.packages_dir / archive_name(paths.event, date, SABUN_PACK_TYPE, start, end) for start, end in ranges
     ]
@@ -1057,7 +1058,7 @@ def pack_update(
                 shutil.copy2(source, destination)
     groups = split_works(entries, limit=limit)
     date = frozen_date(paths, snapshot)
-    ranges = archive_ranges(groups, snapshot.min_no, None)
+    ranges = archive_ranges(groups, snapshot.min_no, snapshot.max_no)
     archives = [paths.packages_dir / archive_name(paths.event, date, 3, start, end) for start, end in ranges]
     assert_targets_not_historical(archives, historical)
     LOGGER.info("UPDATE 切分：%s 个包（变更合计 %.2f GiB）", len(groups), sum(entry.size for entry in entries) / GIB)
