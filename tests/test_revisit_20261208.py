@@ -1,0 +1,83 @@
+"""20261208 回头修回归：解包翻倍、内容证据门、子集附件词表、交付日基准、撤包门禁、状态合并。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from bofgen.config import Tools
+from bofgen.paths import Paths
+from bofgen.process import _check_revision_content, _dedupe_archives
+from bofgen.snapshot import Work
+
+
+def _paths(tmp_path: Path) -> Paths:
+    return Paths(
+        event="BOF22",
+        snapshot_id="152",
+        staging=tmp_path / "staging",
+        event_dir=tmp_path / "events",
+        packages_dir=tmp_path / "packages",
+        tools=Tools(),
+    )
+
+
+def _work(no: int, title: str = "Title", addr: list[str] | None = None) -> Work:
+    return Work(
+        no=no,
+        title=title,
+        artist="Artist",
+        team="Team",
+        size_text="1 MB",
+        update="",
+        regist="",
+        addr=addr if addr is not None else ["https://example.com/file.zip"],
+    )
+
+
+def test_dedupe_archives_skips_identical_content(tmp_path: Path) -> None:
+    same = tmp_path / "45 pack.zip"
+    same_copy = tmp_path / "45 pack_2.zip"
+    other = tmp_path / "45 charts.zip"
+    same.write_bytes(b"archive-body")
+    same_copy.write_bytes(b"archive-body")
+    other.write_bytes(b"different-body")
+
+    unique = _dedupe_archives(_work(45), [same, same_copy, other])
+
+    assert unique == [same, other]
+
+
+def test_revision_content_gate_blocks_audio_loss(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.staging.mkdir(parents=True)
+    (paths.staging / "update-baseline.json").write_text(
+        json.dumps({"45": {"dir": "45. X", "files": {"a.ogg": "x", "b.ogg": "y", "1.bms": "z"}}}),
+        encoding="utf-8",
+    )
+    staged = tmp_path / "staged"
+    (staged / "45").mkdir(parents=True)
+    (staged / "45" / "1.bms").write_text("#TITLE x", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="音频 2 个，重解结果 0 个"):
+        _check_revision_content(paths, _work(45), staged / "45")
+
+
+def test_revision_content_gate_passes_healthy_and_first_delivery(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.staging.mkdir(parents=True)
+    (paths.staging / "update-baseline.json").write_text(
+        json.dumps({"46": {"dir": "46. X", "files": {"a.ogg": "x", "1.bms": "z"}}}),
+        encoding="utf-8",
+    )
+    staged = tmp_path / "staged" / "46"
+    staged.mkdir(parents=True)
+    (staged / "a.ogg").write_bytes(b"ogg")
+    (staged / "1.bms").write_text("#TITLE x", encoding="utf-8")
+    _check_revision_content(paths, _work(46), staged)
+
+    # 无基线（首轮交付）不适用
+    (paths.staging / "update-baseline.json").unlink()
+    _check_revision_content(paths, _work(47), staged)

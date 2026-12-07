@@ -8,6 +8,7 @@ options.bms_folder_bigpack）。处理成功的作品会删除其原始包；失
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -26,12 +27,15 @@ from options.bms_folder_bigpack import REMOVE_MEDIA_RULE_ORAJA, remove_unneed_me
 from .paths import Paths
 from .snapshot import Snapshot, Work
 from .state import write_json_atomic, write_text_atomic
+from .update import BASELINE_FILENAME, load_baseline
 from .verify import WorkCheck, find_raw_files, find_work_dir, verify_dir, verify_work
 
 LOGGER = logging.getLogger("bofgen.process")
 
 ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
 CHART_SUFFIXES = (".bms", ".bme", ".bml", ".pms", ".bmson")
+CONTENT_EVIDENCE_AUDIO_RE = re.compile(r"\.(wav|ogg|flac|mp3)$", re.IGNORECASE)
+CONTENT_EVIDENCE_CHART_RE = re.compile(r"\.(bms|bme|bml|bmson)$", re.IGNORECASE)
 ARCHIVE_MAGIC = (b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c", b"Rar!")
 STAGING_DIRNAME = ".bofgen-staging"
 STAGING_WORK_DIRNAME = "work"
@@ -160,6 +164,24 @@ def _unpack_naked(cache_dir: Path, raw: Path) -> None:
     shutil.copy2(raw, dest)
 
 
+def _dedupe_archives(work: Work, archives: list[Path]) -> list[Path]:
+    """同内容归档只解一次：force 重下的同名副本会以不同文件名共存，
+    两份都解会让第二份的包裹文件夹躲过拍平，在作品目录里留下重复子树。"""
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for raw in archives:
+        digest = hashlib.sha256()
+        with raw.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() in seen:
+            LOGGER.warning("No.%s 归档 %s 与已解包内容相同，跳过", work.no, raw.name)
+            continue
+        seen.add(digest.hexdigest())
+        unique.append(raw)
+    return unique
+
+
 def _unpack_raws(paths: Paths, work: Work, raws: list[Path], target: Path | None = None) -> Path:
     cache_dir = paths.cache_dir / f"work-{work.no}"
     if cache_dir.exists():
@@ -168,6 +190,7 @@ def _unpack_raws(paths: Paths, work: Work, raws: list[Path], target: Path | None
         shutil.rmtree(cache_dir)
     cache_dir.mkdir(parents=True)
     archives = [raw for raw in raws if _is_archive(raw)]
+    archives = _dedupe_archives(work, archives)
     naked = [raw for raw in raws if raw not in archives]
     for raw in archives:
         unzip_file_to_cache_dir(raw, cache_dir)
@@ -315,6 +338,32 @@ def _swap_staged_work(paths: Paths, no: int, staged: Path, existing: Path | None
     return target
 
 
+def _check_revision_content(paths: Paths, work: Work, staged: Path) -> None:
+    """修订重解的内容证据门：解包结果相对交付基线丢失全部音频或谱面即拒绝换入。
+
+    拦住标签诈骗选中的补丁/差分包（170 bga.wmv、45/83 追加譜面のみ、371 单谱面）。
+    基线缺失或基线本身无音频/谱面（首轮交付、纯视频作品）不适用。
+    """
+    baseline_path = paths.staging / BASELINE_FILENAME
+    if not baseline_path.is_file():
+        return
+    entry = load_baseline(paths).get(str(work.no))
+    if not isinstance(entry, dict):
+        return
+    old_files = entry.get("files", {})
+    old_files = old_files if isinstance(old_files, dict) else {}
+    old_audio = sum(1 for name in old_files if CONTENT_EVIDENCE_AUDIO_RE.search(name))
+    old_charts = sum(1 for name in old_files if CONTENT_EVIDENCE_CHART_RE.search(name))
+    new_audio = sum(1 for path in staged.rglob("*") if path.is_file() and CONTENT_EVIDENCE_AUDIO_RE.search(path.name))
+    new_charts = sum(1 for path in staged.rglob("*") if path.is_file() and CONTENT_EVIDENCE_CHART_RE.search(path.name))
+    if old_audio > 0 and new_audio == 0:
+        msg = f"内容证据门：基线音频 {old_audio} 个，重解结果 0 个（疑似选中补丁或差分包）"
+        raise RuntimeError(msg)
+    if old_charts > 0 and new_charts == 0:
+        msg = f"内容证据门：基线谱面 {old_charts} 个，重解结果 0 个"
+        raise RuntimeError(msg)
+
+
 def process_work(
     paths: Paths, work: Work, force_reconvert: bool = False, force_reunpack: bool = False
 ) -> ProcessResult:
@@ -355,6 +404,8 @@ def process_work(
     try:
         if raws:
             staged = _stage_work(paths, work, raws, existing, force_reunpack)
+            if force_reunpack:
+                _check_revision_content(paths, work, staged)
             target = _swap_staged_work(paths, work.no, staged, existing)
         else:
             append_name_by_bms(paths.event_dir)
