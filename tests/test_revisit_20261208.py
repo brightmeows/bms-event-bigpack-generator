@@ -12,6 +12,7 @@ from bofgen.paths import Paths
 from bofgen.process import _check_revision_content, _dedupe_archives
 from bofgen.select import Candidate
 from bofgen.snapshot import Work
+from bofgen.update import delivered_baseline_snapshot
 
 
 def _paths(tmp_path: Path) -> Paths:
@@ -93,3 +94,23 @@ def test_subset_marker_tokens_mark_attachments() -> None:
     candidate = Candidate(label="(ogg + MP4 BGA)", url="https://example.com/x", kind="gdrive_file")
     candidate.scored("(ogg + MP4 BGA)")
     assert not candidate.attach
+
+
+def test_delivered_baseline_snapshot_prefers_delivered_date(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.packages_dir.mkdir(parents=True)
+    paths.staging.mkdir(parents=True)
+    (paths.packages_dir / "manifest.csv").write_text(
+        "archive,no\nBOF22-20261207-3-UPDATE-001-465.7z,42\nBOF22-20261113-3-UPDATE-001-475.7z,1\n",
+        encoding="utf-8",
+    )
+    (paths.staging / "snapshot-152-20261113.toml").write_text("", encoding="utf-8")
+    (paths.staging / "snapshot-152-20261207.toml").write_text("", encoding="utf-8")
+
+    baseline = delivered_baseline_snapshot(paths)
+    assert baseline is not None and baseline.name == "snapshot-152-20261207.toml"
+
+    # 交付日快照缺失（早期批次）回退最新 dated
+    (paths.staging / "snapshot-152-20261207.toml").unlink()
+    baseline = delivered_baseline_snapshot(paths)
+    assert baseline is not None and baseline.name == "snapshot-152-20261113.toml"

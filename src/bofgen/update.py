@@ -11,6 +11,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +20,8 @@ from .paths import Paths
 from .snapshot import load_snapshot
 from .state import write_json_atomic
 from .verify import find_work_dir
+
+LOGGER = logging.getLogger("bofgen.update")
 
 PLAN_FILENAME = "update-plan.json"
 BASELINE_FILENAME = "update-baseline.json"
@@ -61,6 +65,41 @@ def latest_baseline_snapshot(paths: Paths) -> Path | None:
     prefix = f"snapshot-{paths.snapshot_id}-"
     candidates = sorted(paths.staging.glob(f"{prefix}*.toml"))
     return candidates[-1] if candidates else None
+
+
+def delivered_baseline_snapshot(paths: Paths) -> Path | None:
+    """取最近交付冻结日对应的 dated 快照作检出基准。
+
+    未交付轮的冻结也会晋升 dated 快照，以"最新 dated"为基准会把未交付修订
+    吸收进基准而漏检（2026-12-07 No.449 实锤）。交付冻结日从 manifest.csv
+    归档名推导；对应快照缺失（早期批次）时回退最新 dated 并告警。
+    """
+    baseline = latest_baseline_snapshot(paths)
+    delivered = _latest_delivered_freeze_date(paths)
+    if not delivered or (baseline is not None and baseline_date(baseline) == delivered):
+        return baseline
+    candidate = paths.staging / f"snapshot-{paths.snapshot_id}-{delivered}.toml"
+    if candidate.is_file():
+        return candidate
+    LOGGER.warning(
+        "最近交付冻结日 %s 的基准快照缺失，回退 %s；注意核对修订检出结果",
+        delivered,
+        baseline.name if baseline else "（无）",
+    )
+    return baseline
+
+
+def _latest_delivered_freeze_date(paths: Paths) -> str:
+    """manifest.csv 归档名里的最大冻结日期；无记录返回空串。"""
+    manifest = paths.packages_dir / "manifest.csv"
+    if not manifest.is_file():
+        return ""
+    dates = [
+        match
+        for row in csv.DictReader(manifest.open(encoding="utf-8", newline=""))
+        for match in re.findall(r"-(\d{8})-", row.get("archive", ""))
+    ]
+    return max(dates) if dates else ""
 
 
 def baseline_date(path: Path) -> str:
