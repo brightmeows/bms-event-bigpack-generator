@@ -2,7 +2,7 @@
 # 检测与 ASCII 等价的混淆字符（各种连字符、窄空格、零宽字符、BOM）。
 #
 # 用法：bash tools/check-confusables.sh [路径...]（不带参数时检查当前目录）
-# 由 pre-commit 钩子与 CI 共同调用，保持单一事实来源。
+# 由 prek 钩子与 CI 共同调用，保持单一事实来源。
 
 set -euo pipefail
 

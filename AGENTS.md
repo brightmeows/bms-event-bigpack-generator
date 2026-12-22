@@ -36,15 +36,15 @@ clone 后按序执行，任一步失败先解决再继续：
 2. `uv sync`：依赖连同 `bms-resource-scripts`（git 依赖）一并装好，无需同级目录
 3. 确认外部命令可用：`7z`（打包）、`flac`（HQ 化）、`agent-browser`（浏览器兑底，可选）；不在 PATH 时写配置文件 `[tools]` 段指定完整路径，格式见 README
 4. 设置路径：写配置文件 `[paths]` 段（暂存、作品目录、大包输出三个键，示例见 README）或设 `BOFGEN_*` 环境变量；不配置则用默认 `~/BMSCharts` 布局（Windows 同构）
-5. `pre-commit install`：安装提交钩子
+5. `prek install`：安装提交钩子
 
 ## 命令
 
 提交前钩子与 `bms-resource-scripts` 同一套（ruff、format、ty、markdownlint、中文引号、混淆字符、提交信息）。钩子只检查不写入；本仓库不配置 CI。
 
 ```bash
-pre-commit install       # 安装 pre-commit 与 commit-msg 钩子
-pre-commit run --all-files
+prek install        # 安装 prek 与 commit-msg 钩子
+prek run --all-files
 uv run ruff check --fix . && uv run ruff format .   # 修复
 uv run ty check
 ```
