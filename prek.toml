@@ -1,0 +1,95 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+default_install_hook_types = [
+  "pre-commit",
+  "commit-msg"
+  ]
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "ruff-check",
+    name = "ruff check",
+    entry = "uv run ruff check .",
+    language = "system",
+    types = ["python"],
+    pass_filenames = false
+  }
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "ruff-format",
+    name = "ruff format --check",
+    entry = "uv run ruff format --check .",
+    language = "system",
+    types = ["python"],
+    pass_filenames = false
+  }
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "ty-check",
+    name = "ty check",
+    entry = "uv run ty check",
+    language = "system",
+    types = ["python"],
+    pass_filenames = false
+  }
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "markdownlint",
+    name = "markdownlint",
+    entry = "markdownlint --config .markdownlint.toml",
+    language = "system",
+    types = ["markdown"]
+  }
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "cn-quotes",
+    name = "Chinese quotes follow GB/T 15834-2011",
+    entry = "python3 tools/check-cn-quotes.py",
+    language = "system",
+    types = ["markdown"]
+  }
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "no-confusable-unicode",
+    name = "no confusable Unicode dashes/spaces (use ASCII instead)",
+    entry = "bash tools/check-confusables.sh",
+    language = "system",
+    types = ["text"]
+  }
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "conventional-commit",
+    name = "commit message follows Conventional Commits",
+    entry = "python3 tools/check-commit-msg.py",
+    language = "system",
+    stages = ["commit-msg"]
+  }
+]
